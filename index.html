@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vademécum Pediátrico IMSS · Mateo Ochoa</title>
+  <meta name="author" content="Mateo Ochoa" />
+  <meta name="description" content="Vademécum Clínico Pediátrico y Neonatal IMSS (AEP, Harriet Lane 24.ª ed., NeoFax 2026, BNFc, Taketomo 14.ª ed. y presentaciones IMSS). Autoría: Mateo Ochoa." />
+  <meta property="og:title" content="Vademécum Pediátrico IMSS · Mateo Ochoa" />
+  <meta property="og:description" content="Consulta rápida pediátrica y neonatal con AEP, Harriet Lane 24.ª ed., NeoFax 2026, BNFc, Taketomo 14.ª ed. y presentaciones explícitas del IMSS." />
+  <meta property="og:type" content="website" />
+  <link rel="stylesheet" href="app/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Barra superior limpia y compacta -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-badge" aria-hidden="true">Rx</span>
+        <div>
+          <h1 class="brand-title">Vademécum Pediátrico IMSS</h1>
+          <p class="brand-subtitle">Por Mateo Ochoa · AEP · HL 24 · NeoFax · BNFc · Taketomo</p>
+        </div>
+      </div>
+
+      <nav class="mode-switch" role="tablist" aria-label="Modo clínico">
+        <button id="tabPediatria" class="mode-btn is-active" data-mode="pediatria" role="tab" aria-selected="true" type="button">
+          <span>Pediatría</span>
+          <span id="tabPediatriaCount" class="count-pill">0</span>
+        </button>
+        <button id="tabNeonatologia" class="mode-btn mode-neo" data-mode="neonatologia" role="tab" aria-selected="false" type="button">
+          <span>Neonatología</span>
+          <span id="tabNeonatologiaCount" class="count-pill">0</span>
+        </button>
+        <button id="tabPathologies" class="mode-btn" data-mode="pathologies" role="tab" aria-selected="false" type="button">
+          <span>Patologías</span>
+          <span id="tabPathologiesCount" class="count-pill">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="themeBtn" class="btn-secondary" type="button" title="Modo oscuro de guardia">
+          <span id="themeIcon" aria-hidden="true">☾</span>
+          <span>Guardia</span>
+        </button>
+        <button id="printBtn" class="btn-secondary" type="button" title="Imprimir o guardar PDF">
+          <span aria-hidden="true">⎙</span>
+          <span>Imprimir</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Espacio de trabajo en 2 paneles -->
+    <main class="workspace">
+      <aside class="sidebar" aria-label="Buscador y lista de fármacos">
+        <div class="sidebar-controls">
+          <div class="search-box">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input
+              id="searchInput"
+              type="search"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Fármaco, sinónimo o presentación..."
+              aria-label="Buscar en el vademécum"
+            />
+            <button id="clearSearchBtn" class="clear-btn is-hidden" type="button" aria-label="Limpiar búsqueda">✕</button>
+          </div>
+
+          <div class="toggle-row">
+            <label class="toggle-pill imss-toggle" title="Mostrar únicamente medicamentos disponibles en IMSS">
+              <input id="toggleImssOnly" type="checkbox" />
+              <span class="toggle-dot"></span>
+              <span>Solo disponibles en IMSS</span>
+            </label>
+          </div>
+
+          <!-- Filtros de fuentes Pediatría -->
+          <div id="pedFiltersWrap" class="filter-block">
+            <div id="pedSourceChips" class="chip-row" aria-label="Filtrar por bibliografía">
+              <button class="chip is-active" data-ped-source="all" type="button">Todas</button>
+              <button class="chip chip-aep" data-ped-source="AEP" type="button">AEP</button>
+              <button class="chip chip-hl" data-ped-source="HL 24" type="button">Harriet Lane</button>
+              <button class="chip chip-bnf" data-ped-source="BNFc" type="button">BNFc</button>
+              <button class="chip chip-tk" data-ped-source="Taketomo" type="button">Taketomo</button>
+              <button class="chip chip-imss" data-ped-source="imss_only" type="button">Solo IMSS</button>
+            </div>
+            <div id="quickGuardFilters" class="guard-chip-row">
+              <button class="guard-chip" data-guard="antibiotico" type="button">Antibióticos</button>
+              <button class="guard-chip" data-guard="urgencias_iv" type="button">Urgencias IV</button>
+              <button class="guard-chip" data-guard="nebulizado" type="button">Nebulizados</button>
+              <button class="guard-chip" data-guard="antipiretico_analgesico" type="button">Analgesia</button>
+            </div>
+          </div>
+
+          <!-- Filtros Neonatología -->
+          <div id="neoFiltersWrap" class="filter-block is-hidden">
+            <div id="neoFilterChips" class="chip-row">
+              <button class="chip is-active" data-neo-filter="all" type="button">Todos</button>
+              <button class="chip chip-nf" data-neo-filter="neofax" type="button">NeoFax</button>
+              <button class="chip chip-aep" data-neo-filter="aep" type="button">AEP Neo</button>
+              <button class="chip chip-nf" data-neo-filter="tables" type="button">Tabla EG/EPM</button>
+              <button class="chip chip-danger" data-neo-filter="blackbox" type="button">Black Box</button>
+              <button class="chip chip-warn" data-neo-filter="ysite" type="button">Incompat. Y</button>
+            </div>
+          </div>
+
+          <!-- Filtros Patologías -->
+          <div id="patFiltersWrap" class="filter-block is-hidden">
+            <div id="patScopeChips" class="chip-row">
+              <button class="chip is-active" data-pat-scope="all" type="button">Todas (85)</button>
+              <button class="chip chip-hl" data-pat-scope="pediatria" type="button">Pediatría</button>
+              <button class="chip chip-nf" data-pat-scope="neonatologia" type="button">Neonatología</button>
+            </div>
+          </div>
+
+          <div class="results-meta">
+            <span id="resultCount">0 resultados</span>
+            <button id="resetFiltersBtn" class="link-btn is-hidden" type="button">Limpiar filtros</button>
+          </div>
+        </div>
+
+        <div id="listViewport" class="list-viewport" tabindex="0">
+          <div id="listSpacer" class="list-spacer">
+            <div id="listItems" class="list-items"></div>
+          </div>
+          <div id="emptyListState" class="empty-list is-hidden">
+            <p class="empty-title">Sin coincidencias</p>
+            <p class="empty-desc">Ajusta la búsqueda o desactiva algún filtro.</p>
+          </div>
+        </div>
+        <div class="sidebar-footer">Autoría: <strong>Mateo Ochoa</strong></div>
+      </aside>
+
+      <!-- Panel derecho: vista compacta con dosis inmediata sin scroll -->
+      <section class="detail-pane" aria-label="Ficha clínica">
+        <div class="detail-subbar">
+          <div class="subbar-left">
+            <button id="backBtn" class="btn-back" type="button" disabled>← Volver</button>
+            <span id="detailBreadcrumb" class="breadcrumb-label">Pediatría General</span>
+          </div>
+          <div class="hierarchy-legend" title="Jerarquía clínica de dosificación">
+            <span class="legend-item"><b class="leg-t1">N1</b> AEP · HL 24 · NeoFax</span>
+            <span class="legend-sep">›</span>
+            <span class="legend-item"><b class="leg-t2">N2</b> BNFc · Taketomo</span>
+          </div>
+        </div>
+
+        <div id="detailContent" class="detail-content"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app/data.js"></script>
+  <script src="app/app.js"></script>
+</body>
+</html>
