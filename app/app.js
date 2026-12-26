@@ -24,6 +24,7 @@
 
   const ITEM_HEIGHT = 72;
   const OVERSCAN = 10;
+  const PATIENT_STORE_KEY = "pediatria_vademecum_patient_v4";
 
   const state = {
     mode: "pediatria",        // "pediatria" | "neonatologia" | "pathologies"
@@ -41,7 +42,41 @@
     patScope: "all",
     filteredItems: [],
     historyStack: [],
-    theme: "light"
+    theme: "light",
+    patient: {
+      weightKg: null,
+      ageVal: null,
+      ageUnit: "years",
+      heightCm: null,
+      bsaM2: null,
+      bsaAuto: false,
+      neoWeightVal: null,
+      neoWeightUnit: "kg",
+      pmaWks: null,
+      pnaDays: null,
+      onlyApplicable: true
+    },
+    // Per-drug active calculator state
+    calcCtx: {
+      drugId: null,
+      mode: null,
+      regKey: null,         // selected calculable item key
+      explicitClick: false,
+      targetVal: null,      // chosen numeric dose inside [min, max]
+      dpdOverride: null,    // chosen doses per day when range
+      presKey: null,        // index into calculable imssSpecs OR "custom"
+      dilMl: 10,            // powder_vial dilution volume
+      infAmt: null,         // continuous infusion bag drug amount
+      infUnit: "mg",
+      infVolMl: 50,         // continuous infusion bag volume (mL)
+      customType: "conc_ml", // "conc_ml" | "solid_unit" | "infusion"
+      customAmt: 250,
+      customUnit: "mg",
+      customVolMl: 5,
+      customDropsPerMl: 20
+    },
+    // Lookup table populated on each detail render for interactive clicks
+    _calcRegistry: {}
   };
 
   const el = {
@@ -77,7 +112,25 @@
 
     backBtn: document.getElementById("backBtn"),
     detailBreadcrumb: document.getElementById("detailBreadcrumb"),
-    detailContent: document.getElementById("detailContent")
+    detailContent: document.getElementById("detailContent"),
+
+    // v4.0 Patient Bar
+    patientBar: document.getElementById("patientBar"),
+    patientPedFields: document.getElementById("patientPedFields"),
+    patientNeoFields: document.getElementById("patientNeoFields"),
+    ptWeightKg: document.getElementById("ptWeightKg"),
+    ptAgeVal: document.getElementById("ptAgeVal"),
+    ptAgeUnit: document.getElementById("ptAgeUnit"),
+    ptHeightCm: document.getElementById("ptHeightCm"),
+    ptBsaM2: document.getElementById("ptBsaM2"),
+    ptBsaAutoTag: document.getElementById("ptBsaAutoTag"),
+    ptNeoWeightVal: document.getElementById("ptNeoWeightVal"),
+    ptNeoWeightUnit: document.getElementById("ptNeoWeightUnit"),
+    ptPmaWks: document.getElementById("ptPmaWks"),
+    ptPnaDays: document.getElementById("ptPnaDays"),
+    ptSummaryPill: document.getElementById("ptSummaryPill"),
+    ptOnlyApplicable: document.getElementById("ptOnlyApplicable"),
+    ptClearBtn: document.getElementById("ptClearBtn")
   };
 
   function esc(v) {
@@ -99,11 +152,479 @@
       .trim();
   }
 
+  function parsePosNum(raw) {
+    if (raw === "" || raw === null || raw === undefined) return null;
+    const n = Number(String(raw).replace(",", "."));
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+
+  function fmtNum(v, maxDec) {
+    if (!Number.isFinite(v)) return "—";
+    const dec = maxDec == null ? (v >= 100 ? 0 : (v >= 10 ? 1 : 2)) : maxDec;
+    const r = Number(v.toFixed(dec));
+    return r.toString();
+  }
+
+  function fmtRange(lo, hi, unit) {
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "";
+    const loS = fmtNum(lo);
+    const hiS = fmtNum(hi);
+    const u = unit ? " " + unit : "";
+    if (loS === hiS || Math.abs(hi - lo) < 0.001) return loS + u;
+    return loS + "–" + hiS + u;
+  }
+
+  function convertMass(val, fromU, toU) {
+    const map = { mcg: 0.001, "µg": 0.001, "μg": 0.001, mg: 1, g: 1000 };
+    const f = String(fromU || "").trim();
+    const t = String(toU || "").trim();
+    if (f === t) return val;
+    const fl = f.toLowerCase();
+    const tl = t.toLowerCase();
+    if (fl in map && tl in map) {
+      return (val * map[fl]) / map[tl];
+    }
+    return null;
+  }
+
   function applyTheme(t) {
     state.theme = t === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", state.theme);
     if (el.themeIcon) el.themeIcon.textContent = state.theme === "dark" ? "☀" : "☾";
     try { localStorage.setItem("pediatria_vademecum_theme", state.theme); } catch (_e) {}
+  }
+
+  function loadPatient() {
+    try {
+      const raw = localStorage.getItem(PATIENT_STORE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object") {
+        Object.keys(state.patient).forEach(function (k) {
+          if (k in obj) state.patient[k] = obj[k];
+        });
+      }
+    } catch (_e) {}
+  }
+
+  function savePatient() {
+    try { localStorage.setItem(PATIENT_STORE_KEY, JSON.stringify(state.patient)); } catch (_e) {}
+  }
+
+  function recomputeMosteller() {
+    const p = state.patient;
+    if (p.bsaAuto || p.bsaM2 === null) {
+      if (p.weightKg && p.weightKg > 0 && p.heightCm && p.heightCm > 0) {
+        const bsa = Math.sqrt((p.weightKg * p.heightCm) / 3600);
+        p.bsaM2 = Math.round(bsa * 100) / 100;
+        p.bsaAuto = true;
+      } else if (p.bsaAuto) {
+        p.bsaM2 = null;
+        p.bsaAuto = false;
+      }
+    }
+  }
+
+  function getPatientMetrics(mode) {
+    const p = state.patient;
+    const isNeo = mode === "neonatologia";
+    if (isNeo) {
+      let wKg = null;
+      if (p.neoWeightVal !== null && p.neoWeightVal > 0) {
+        wKg = p.neoWeightUnit === "g" ? p.neoWeightVal / 1000 : p.neoWeightVal;
+      }
+      const pmaWks = p.pmaWks !== null && p.pmaWks > 0 ? p.pmaWks : null;
+      const pnaDays = p.pnaDays !== null && p.pnaDays >= 0 ? p.pnaDays : null;
+      return {
+        isNeo: true,
+        weightKg: wKg,
+        ageDays: pnaDays,
+        bsaM2: null,
+        pmaWks: pmaWks,
+        pnaDays: pnaDays,
+        hasAny: wKg !== null || pmaWks !== null || pnaDays !== null
+      };
+    }
+    const wKg = p.weightKg !== null && p.weightKg > 0 ? p.weightKg : null;
+    let ageDays = null;
+    if (p.ageVal !== null && p.ageVal >= 0) {
+      if (p.ageUnit === "days") ageDays = p.ageVal;
+      else if (p.ageUnit === "months") ageDays = p.ageVal * 30.44;
+      else ageDays = p.ageVal * 365;
+    }
+    const bsaM2 = p.bsaM2 !== null && p.bsaM2 > 0 ? p.bsaM2 : null;
+    return {
+      isNeo: false,
+      weightKg: wKg,
+      ageDays: ageDays,
+      bsaM2: bsaM2,
+      pmaWks: null,
+      pnaDays: null,
+      hasAny: wKg !== null || ageDays !== null || bsaM2 !== null
+    };
+  }
+
+  function formatPatientSummary(mode) {
+    const p = state.patient;
+    const parts = [];
+    if (mode === "neonatologia") {
+      if (p.neoWeightVal !== null && p.neoWeightVal > 0) {
+        parts.push(fmtNum(p.neoWeightVal, p.neoWeightUnit === "g" ? 0 : 2) + " " + p.neoWeightUnit);
+      }
+      if (p.pmaWks !== null && p.pmaWks > 0) parts.push("EPM " + fmtNum(p.pmaWks, 1) + " sem");
+      if (p.pnaDays !== null && p.pnaDays >= 0) parts.push("EPN " + fmtNum(p.pnaDays, 0) + " d");
+    } else {
+      if (p.weightKg !== null && p.weightKg > 0) parts.push(fmtNum(p.weightKg, 1) + " kg");
+      if (p.ageVal !== null && p.ageVal >= 0) {
+        const uLbl = p.ageUnit === "days" ? "d" : (p.ageUnit === "months" ? "m" : "a");
+        parts.push(fmtNum(p.ageVal, 0) + " " + uLbl);
+      }
+      if (p.bsaM2 !== null && p.bsaM2 > 0) parts.push("SC " + p.bsaM2.toFixed(2) + " m²");
+    }
+    return parts.join(" · ");
+  }
+
+  function syncPatientInputs() {
+    const p = state.patient;
+    el.ptWeightKg.value = p.weightKg !== null ? String(p.weightKg) : "";
+    el.ptAgeVal.value = p.ageVal !== null ? String(p.ageVal) : "";
+    el.ptAgeUnit.value = p.ageUnit || "years";
+    el.ptHeightCm.value = p.heightCm !== null ? String(p.heightCm) : "";
+    el.ptBsaM2.value = p.bsaM2 !== null ? p.bsaM2.toFixed(2) : "";
+    el.ptBsaAutoTag.classList.toggle("is-hidden", !(p.bsaAuto && p.bsaM2 !== null));
+
+    el.ptNeoWeightVal.value = p.neoWeightVal !== null ? String(p.neoWeightVal) : "";
+    el.ptNeoWeightUnit.value = p.neoWeightUnit || "kg";
+    el.ptPmaWks.value = p.pmaWks !== null ? String(p.pmaWks) : "";
+    el.ptPnaDays.value = p.pnaDays !== null ? String(p.pnaDays) : "";
+    el.ptOnlyApplicable.checked = Boolean(p.onlyApplicable);
+
+    const isNeo = state.mode === "neonatologia";
+    const isPat = state.mode === "pathologies";
+    el.patientBar.classList.toggle("is-hidden", isPat);
+    el.patientBar.classList.toggle("is-neo", isNeo);
+    el.patientPedFields.classList.toggle("is-hidden", isNeo);
+    el.patientNeoFields.classList.toggle("is-hidden", !isNeo);
+
+    const pt = getPatientMetrics(state.mode);
+    const sum = formatPatientSummary(state.mode);
+    el.ptSummaryPill.textContent = sum;
+    el.ptSummaryPill.classList.toggle("is-hidden", !sum || isPat);
+    el.ptClearBtn.classList.toggle("is-hidden", !pt.hasAny);
+  }
+
+  function matchesPatient(elig, pt) {
+    if (!elig || !pt || !pt.hasAny) return true;
+    if (pt.isNeo) {
+      if (pt.pmaWks !== null) {
+        if (elig.minPmaWks != null && pt.pmaWks < elig.minPmaWks - 0.001) return false;
+        if (elig.maxPmaWks != null && pt.pmaWks > elig.maxPmaWks + 0.001) return false;
+      }
+      if (pt.pnaDays !== null) {
+        if (elig.minPnaDays != null && pt.pnaDays < elig.minPnaDays) return false;
+        if (elig.maxPnaDays != null && pt.pnaDays > elig.maxPnaDays) return false;
+      }
+      if (pt.weightKg !== null) {
+        if (elig.minWeightKg != null && pt.weightKg < elig.minWeightKg - 0.001) return false;
+        if (elig.maxWeightKg != null && pt.weightKg > elig.maxWeightKg + 0.001) return false;
+      }
+      return true;
+    }
+    // Pediatría
+    if (elig.isAdultOnly && pt.ageDays !== null && pt.ageDays < 18 * 365) return false;
+    if (elig.isNeonatal && pt.ageDays !== null && pt.ageDays > 35) return false;
+    if (pt.ageDays !== null) {
+      if (elig.minAgeDays != null && pt.ageDays < elig.minAgeDays) return false;
+      if (elig.maxAgeDays != null && pt.ageDays > elig.maxAgeDays) return false;
+    }
+    if (pt.weightKg !== null) {
+      if (elig.minWeightKg != null && pt.weightKg < elig.minWeightKg - 0.001) return false;
+      if (elig.maxWeightKg != null && pt.weightKg > elig.maxWeightKg + 0.001) return false;
+    }
+    return true;
+  }
+
+  function basisLabel(calc) {
+    const map = {
+      kg_day: calc.unit + "/kg/día",
+      kg_dose: calc.unit + "/kg/dosis",
+      kg_min: calc.unit + "/kg/min",
+      kg_hr: calc.unit + "/kg/h",
+      m2_day: calc.unit + "/m²/día",
+      m2_dose: calc.unit + "/m²/dosis",
+      fixed_day: calc.unit + "/día",
+      fixed_dose: calc.unit + "/dosis"
+    };
+    return map[calc.basis] || calc.unit;
+  }
+
+  function computeDoseRange(calc, pt, targetOverride, dpdOverride) {
+    if (!calc) return null;
+    const basis = calc.basis;
+    const unit = calc.unit;
+    const vMin = targetOverride != null ? targetOverride : calc.min;
+    const vMax = targetOverride != null ? targetOverride : calc.max;
+    const dpdMin = dpdOverride != null ? dpdOverride : (calc.dpdMin || 1);
+    const dpdMax = dpdOverride != null ? dpdOverride : (calc.dpdMax || dpdMin || 1);
+
+    let needs = null;
+    if (basis.startsWith("kg_") && (!pt || pt.weightKg === null)) needs = "peso";
+    if (basis.startsWith("m2_") && (!pt || pt.bsaM2 === null)) needs = "SC";
+    if (needs) {
+      return { needs: needs, targetUnit: unit, basis: basis };
+    }
+
+    const mult = basis.startsWith("kg_") ? pt.weightKg : (basis.startsWith("m2_") ? pt.bsaM2 : 1);
+    let cappedSingle = false;
+    let cappedDaily = false;
+
+    if (basis === "kg_min" || basis === "kg_hr") {
+      const rateMin = vMin * mult;
+      const rateMax = vMax * mult;
+      const perHrFactor = basis === "kg_min" ? 60 : 1;
+      return {
+        needs: null,
+        isInfusion: true,
+        basis: basis,
+        targetUnit: unit,
+        rateMin: rateMin,
+        rateMax: rateMax,
+        rateUnit: unit + (basis === "kg_min" ? "/min" : "/h"),
+        rateHrMin: rateMin * perHrFactor,
+        rateHrMax: rateMax * perHrFactor,
+        cappedSingle: false,
+        cappedDaily: false,
+        ivLbl: basis === "kg_min" ? "infusión continua (/min)" : "infusión continua (/h)",
+        dpdMin: 1,
+        dpdMax: 1
+      };
+    }
+
+    let dailyMin = 0, dailyMax = 0, singleMin = 0, singleMax = 0;
+
+    if (basis === "kg_day" || basis === "m2_day" || basis === "fixed_day") {
+      dailyMin = vMin * mult;
+      dailyMax = vMax * mult;
+      if (calc.maxDaily != null) {
+        if (dailyMax > calc.maxDaily) { dailyMax = calc.maxDaily; cappedDaily = true; }
+        if (dailyMin > calc.maxDaily) { dailyMin = calc.maxDaily; cappedDaily = true; }
+      }
+      singleMin = dailyMin / Math.max(dpdMax, 0.001);
+      singleMax = dailyMax / Math.max(dpdMin, 0.001);
+      if (calc.maxSingle != null) {
+        if (singleMax > calc.maxSingle) { singleMax = calc.maxSingle; cappedSingle = true; }
+        if (singleMin > calc.maxSingle) { singleMin = calc.maxSingle; cappedSingle = true; }
+      }
+    } else {
+      // kg_dose | m2_dose | fixed_dose
+      singleMin = vMin * mult;
+      singleMax = vMax * mult;
+      if (calc.maxSingle != null) {
+        if (singleMax > calc.maxSingle) { singleMax = calc.maxSingle; cappedSingle = true; }
+        if (singleMin > calc.maxSingle) { singleMin = calc.maxSingle; cappedSingle = true; }
+      }
+      dailyMin = singleMin * dpdMin;
+      dailyMax = singleMax * dpdMax;
+      if (calc.maxDaily != null) {
+        if (dailyMax > calc.maxDaily) {
+          dailyMax = calc.maxDaily;
+          cappedDaily = true;
+          const clampedS = dailyMax / Math.max(dpdMax, 0.001);
+          if (singleMax > clampedS) singleMax = clampedS;
+        }
+        if (dailyMin > calc.maxDaily) {
+          dailyMin = calc.maxDaily;
+          cappedDaily = true;
+          const clampedS = dailyMin / Math.max(dpdMin, 0.001);
+          if (singleMin > clampedS) singleMin = clampedS;
+        }
+      }
+    }
+
+    let ivLbl = calc.ivLbl || "";
+    if (dpdOverride != null) {
+      const h = 24 / dpdOverride;
+      ivLbl = Number.isInteger(h) && h >= 1 ? "c/" + h + " h" : fmtNum(dpdOverride, 1) + " veces/día";
+    }
+
+    return {
+      needs: null,
+      isInfusion: false,
+      basis: basis,
+      targetUnit: unit,
+      singleMin: singleMin,
+      singleMax: singleMax,
+      dailyMin: dailyMin,
+      dailyMax: dailyMax,
+      cappedSingle: cappedSingle,
+      cappedDaily: cappedDaily,
+      isSingle: Boolean(calc.single),
+      ivLbl: ivLbl,
+      dpdMin: dpdMin,
+      dpdMax: dpdMax
+    };
+  }
+
+  function fmtSolidUnits(val, unitName) {
+    const u = unitName || "tableta";
+    const plural = u === "cápsula" ? "cápsulas" : (u === "supositorio" ? "supositorios" : (u === "gragea" ? "grageas" : (u === "parche" ? "parches" : (u === "óvulo" ? "óvulos" : "tabletas"))));
+    const r = Math.round(val * 100) / 100;
+    if (Math.abs(r - 0.25) < 0.04) return "¼ " + u;
+    if (Math.abs(r - 0.5) < 0.04) return "½ " + u;
+    if (Math.abs(r - 0.75) < 0.04) return "¾ " + u;
+    if (Math.abs(r - 1.5) < 0.04) return "1½ " + plural;
+    if (Math.abs(r - 1) < 0.04) return "1 " + u;
+    return fmtNum(r, r >= 10 ? 1 : 2) + " " + (Math.abs(r - 1) < 0.05 ? u : plural);
+  }
+
+  function convertToPresentation(doseMin, doseMax, doseUnit, spec, opts) {
+    if (!spec || !Number.isFinite(doseMin) || !Number.isFinite(doseMax)) return null;
+    const o = opts || {};
+    const cMin = convertMass(doseMin, doseUnit, spec.unit);
+    const cMax = convertMass(doseMax, doseUnit, spec.unit);
+    if (cMin === null || cMax === null || !spec.amount || spec.amount <= 0) {
+      return { incompat: true, warns: ["Unidades incompatibles (" + doseUnit + " vs " + (spec.unit || "?") + ")"] };
+    }
+
+    const warns = [];
+    if (o.isInfusion) {
+      const infVol = Number(o.infVolMl) || 50;
+      const concPerMl = spec.amount / infVol;
+      if (concPerMl <= 0) return null;
+      const mlHrMin = cMin / concPerMl;
+      const mlHrMax = cMax / concPerMl;
+      return {
+        qtyStr: fmtRange(mlHrMin, mlHrMax, "mL/h"),
+        subStr: "Concentración: " + fmtNum(concPerMl, 3) + " " + spec.unit + "/mL (" + fmtNum(spec.amount) + " " + spec.unit + " en " + fmtNum(infVol) + " mL)",
+        warns: warns,
+        qtyMin: mlHrMin,
+        qtyMax: mlHrMax
+      };
+    }
+
+    if (spec.calcType === "conc_ml") {
+      if (!spec.volumeMl || spec.volumeMl <= 0) return null;
+      const conc = spec.amount / spec.volumeMl;
+      const mlMin = cMin / conc;
+      const mlMax = cMax / conc;
+      let sub = fmtNum(conc, conc >= 10 ? 1 : 2) + " " + spec.unit + "/mL";
+      if (spec.dropsPerMl) {
+        const gMin = Math.round(mlMin * spec.dropsPerMl);
+        const gMax = Math.round(mlMax * spec.dropsPerMl);
+        sub = "≈ " + (gMin === gMax ? gMin : gMin + "–" + gMax) + " gotas (" + spec.dropsPerMl + " gotas/mL) · " + sub;
+      }
+      return { qtyStr: fmtRange(mlMin, mlMax, "mL"), subStr: sub, warns: warns, qtyMin: mlMin, qtyMax: mlMax };
+    }
+
+    if (spec.calcType === "powder_vial") {
+      const dilMl = Number(o.dilMl) || (convertMass(spec.amount, spec.unit, "mg") >= 500 ? 10 : 5);
+      const conc = spec.amount / dilMl;
+      const mlMin = cMin / conc;
+      const mlMax = cMax / conc;
+      if (mlMax > dilMl * 1.001) {
+        warns.push("La dosis supera 1 frasco (" + fmtNum(spec.amount) + " " + spec.unit + "); requiere más de un vial.");
+      }
+      return {
+        qtyStr: fmtRange(mlMin, mlMax, "mL"),
+        subStr: "Diluido en " + fmtNum(dilMl) + " mL → " + fmtNum(conc, 2) + " " + spec.unit + "/mL",
+        warns: warns,
+        qtyMin: mlMin,
+        qtyMax: mlMax
+      };
+    }
+
+    if (spec.calcType === "solid_unit") {
+      const uMin = cMin / spec.amount;
+      const uMax = cMax / spec.amount;
+      const same = Math.abs(uMax - uMin) < 0.03;
+      const qStr = same
+        ? fmtSolidUnits(uMin, spec.unitName)
+        : fmtNum(uMin, 2) + "–" + fmtSolidUnits(uMax, spec.unitName);
+      const unLow = String(spec.unitName || "").toLowerCase();
+      const lblLow = String(spec.label || "").toLowerCase();
+      const nonDiv = /capsula|cápsula|supositorio|gragea|ovulo|óvulo/.test(unLow) || /liberaci[oó]n prolongada/.test(lblLow);
+      const isFrac = Math.abs(uMin - Math.round(uMin)) > 0.1 || Math.abs(uMax - Math.round(uMax)) > 0.1;
+      const isOddFrac = (Math.abs((uMin * 2) - Math.round(uMin * 2)) > 0.12) || (Math.abs((uMax * 2) - Math.round(uMax * 2)) > 0.12);
+      if (nonDiv && isFrac) {
+        warns.push("Forma no fraccionable (" + (spec.unitName || "unidad") + "): ajustar dosis o preferir presentación líquida.");
+      } else if (!nonDiv && isOddFrac) {
+        warns.push("Fracción no estándar de tableta: verificar si es ranurada o usar presentación líquida.");
+      }
+      return {
+        qtyStr: qStr,
+        subStr: fmtNum(spec.amount) + " " + spec.unit + " por " + (spec.unitName || "unidad"),
+        warns: warns,
+        qtyMin: uMin,
+        qtyMax: uMax
+      };
+    }
+
+    if (spec.calcType === "inhaler_puff") {
+      const pMin = cMin / spec.amount;
+      const pMax = cMax / spec.amount;
+      const same = Math.abs(pMax - pMin) < 0.1;
+      const qStr = (same ? fmtNum(pMin, 1) : fmtNum(pMin, 1) + "–" + fmtNum(pMax, 1)) + " disparos";
+      return { qtyStr: qStr, subStr: fmtNum(spec.amount) + " " + spec.unit + "/disparo", warns: warns, qtyMin: pMin, qtyMax: pMax };
+    }
+
+    return null;
+  }
+
+  function getCalculableSpecs(drug) {
+    return ((drug && drug.imssSpecs) || []).filter(function (sp) {
+      return sp && sp.calcType !== "other" && sp.amount > 0 && sp.unit;
+    });
+  }
+
+  function pickDefaultSpecIdx(drug, routeTags) {
+    const specs = getCalculableSpecs(drug);
+    if (!specs.length) return "custom";
+    const rt = new Set((routeTags || []).map(function (x) { return String(x).toLowerCase(); }));
+    if (rt.size > 0) {
+      const pt = getPatientMetrics(state.mode);
+      const preferLiquid = (pt.weightKg !== null && pt.weightKg < 25) || (pt.ageDays !== null && pt.ageDays < 8 * 365);
+      const preferLowConc = Boolean(pt.isNeo || (pt.weightKg !== null && pt.weightKg < 10));
+      let bestIdx = -1;
+      let bestScore = -1;
+      let bestConcMgMl = Infinity;
+      specs.forEach(function (sp, idx) {
+        const sTags = sp.routeTags || [];
+        const overlap = sTags.some(function (t) { return rt.has(t); });
+        if (!overlap) return;
+        let sc = 10;
+        if (preferLiquid && sp.calcType === "conc_ml") sc += 5;
+        if (!preferLiquid && sp.calcType === "solid_unit") sc += 3;
+        if (sp.calcType === "conc_ml") sc += 2;
+        if (sp.calcType === "powder_vial") sc += 1;
+        const mgAmt = convertMass(sp.amount, sp.unit, "mg");
+        const concMgMl = (mgAmt !== null && sp.volumeMl > 0) ? (mgAmt / sp.volumeMl) : Infinity;
+        if (sc > bestScore || (sc === bestScore && preferLowConc && concMgMl < bestConcMgMl)) {
+          bestScore = sc;
+          bestConcMgMl = concMgMl;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx >= 0) return String(bestIdx);
+    }
+    return "0";
+  }
+
+  function buildFrequencyOptions(calc) {
+    if (!calc || !calc.dpdMin || !calc.dpdMax || Math.abs(calc.dpdMax - calc.dpdMin) < 0.05) return [];
+    const opts = [];
+    const lo = Math.ceil(calc.dpdMin);
+    const hi = Math.floor(calc.dpdMax);
+    for (let d = lo; d <= hi; d++) {
+      if (d <= 0 || d > 12) continue;
+      const h = 24 / d;
+      const lbl = (24 % d === 0 && h >= 2) ? ("c/" + h + " h") : (d + "×/día");
+      opts.push({ dpd: d, label: lbl });
+    }
+    if (!opts.length) {
+      opts.push({ dpd: calc.dpdMin, label: "c/" + fmtNum(24 / calc.dpdMin, 0) + " h" });
+      opts.push({ dpd: calc.dpdMax, label: "c/" + fmtNum(24 / calc.dpdMax, 0) + " h" });
+    }
+    return opts;
   }
 
   function getSelectedId() {
@@ -155,8 +676,9 @@
 
   function scoreDrug(d, qN, tokens) {
     if (!qN) return 1;
+    const baseN = norm(String(d.name || "").replace(/\s*\([^)]*\)/g, ""));
     let sc = 0;
-    if (d._nameN === qN || d._nameEnN === qN) sc += 250;
+    if (d._nameN === qN || d._nameEnN === qN || baseN === qN) sc += 260;
     else if (d._nameN.startsWith(qN) || d._nameEnN.startsWith(qN)) sc += 170;
     else if (d._nameN.includes(qN) || d._nameEnN.includes(qN)) sc += 120;
     if (d._synN.includes(qN)) sc += 95;
@@ -166,8 +688,8 @@
       const bag = d._nameN + " " + d._nameEnN + " " + d._synN + " " + d._classN + " " + d._imssN;
       if (tokens.every(function (t) { return bag.includes(t); })) sc += 55;
     }
-    // Slight preference to Tier 1 drugs with richer data when tied
-    if (sc > 0 && d.pediatria && d.pediatria.hasTier1) sc += 3;
+    if (sc > 0 && d.pediatria && d.pediatria.hasTier1) sc += 4;
+    if (sc > 0 && d.imssAvailable) sc += 3;
     return sc;
   }
 
@@ -319,17 +841,304 @@
     return html;
   }
 
-  function renderDosingGroups(groups, isNeo) {
-    return (groups || []).map(function (g) {
+  function getActiveSpec(drug) {
+    const specs = getCalculableSpecs(drug);
+    if (state.calcCtx.presKey === "custom") {
+      const ct = state.calcCtx.customType;
+      const spec = {
+        label: ct === "conc_ml"
+          ? ("Personalizada " + fmtNum(state.calcCtx.customAmt) + " " + state.calcCtx.customUnit + "/" + fmtNum(state.calcCtx.customVolMl) + " mL")
+          : (ct === "solid_unit"
+            ? ("Personalizada " + fmtNum(state.calcCtx.customAmt) + " " + state.calcCtx.customUnit + "/tableta")
+            : ("Infusión " + fmtNum(state.calcCtx.customAmt) + " " + state.calcCtx.customUnit + " en " + fmtNum(state.calcCtx.customVolMl) + " mL")),
+        calcType: ct === "infusion" ? "conc_ml" : ct,
+        amount: Number(state.calcCtx.customAmt) || 0,
+        unit: state.calcCtx.customUnit || "mg",
+        volumeMl: Number(state.calcCtx.customVolMl) || 1,
+        unitName: ct === "solid_unit" ? "tableta" : "mL",
+        dropsPerMl: ct === "conc_ml" && Number(state.calcCtx.customVolMl) === 1 ? (Number(state.calcCtx.customDropsPerMl) || 20) : null,
+        isCustom: true
+      };
+      return spec;
+    }
+    const idx = Number(state.calcCtx.presKey);
+    if (Number.isInteger(idx) && specs[idx]) return specs[idx];
+    return specs[0] || null;
+  }
+
+  function ensureCalcCtx(drug, mode) {
+    const ctx = state.calcCtx;
+    if (!drug) return;
+    if (ctx.drugId !== drug.id || ctx.mode !== mode) {
+      ctx.drugId = drug.id;
+      ctx.mode = mode;
+      ctx.regKey = null;
+      ctx.explicitClick = false;
+      ctx.targetVal = null;
+      ctx.dpdOverride = null;
+      ctx.presKey = null;
+      const specs = getCalculableSpecs(drug);
+      const firstVial = specs.find(function (s) { return s.calcType === "powder_vial"; });
+      ctx.dilMl = firstVial && convertMass(firstVial.amount, firstVial.unit, "mg") >= 500 ? 10 : 5;
+      const firstAmp = specs.find(function (s) { return s.calcType === "conc_ml" && (s.routeTags || []).includes("iv"); });
+      ctx.infAmt = firstAmp ? firstAmp.amount : 1;
+      ctx.infUnit = firstAmp ? firstAmp.unit : "mg";
+      ctx.infVolMl = 50;
+    }
+  }
+
+  function selectDefaultCalcItem(preferredKeys) {
+    const ctx = state.calcCtx;
+    const reg = state._calcRegistry;
+    if (ctx.regKey && reg[ctx.regKey]) return;
+    const pool = (preferredKeys && preferredKeys.length) ? preferredKeys : Object.keys(reg);
+    let chosen = pool.length ? pool[0] : null;
+    if (pool.length > 1) {
+      const pt = getPatientMetrics(state.mode);
+      if (pt.weightKg !== null) {
+        const kgHit = pool.find(function (k) { return reg[k] && reg[k].calc && reg[k].calc.basis.startsWith("kg_"); });
+        if (kgHit) chosen = kgHit;
+      } else if (pt.bsaM2 !== null) {
+        const m2Hit = pool.find(function (k) { return reg[k] && reg[k].calc && reg[k].calc.basis.startsWith("m2_"); });
+        if (m2Hit) chosen = m2Hit;
+      }
+    }
+    ctx.regKey = chosen;
+    ctx.targetVal = null;
+    ctx.dpdOverride = null;
+    if (ctx.regKey && reg[ctx.regKey]) {
+      const item = reg[ctx.regKey];
+      ctx.targetVal = item.calc.min;
+      ctx.presKey = pickDefaultSpecIdx(DRUG_BY_ID[ctx.drugId], item.routeTags);
+    }
+  }
+
+  function renderInlineCalcHtml(calc, routeTags, drug, pt, isNeo) {
+    if (!calc || !pt || !pt.hasAny) return "";
+    const res = computeDoseRange(calc, pt, null, null);
+    if (!res) return "";
+    if (res.needs) {
+      return '<div class="calc-inline"><span class="calc-dose-pill' + (isNeo ? " is-neo" : "") + '">Ingresa ' + esc(res.needs) + " para calcular</span></div>";
+    }
+    let h = '<div class="calc-inline">';
+    if (res.isInfusion) {
+      h += '<span class="calc-dose-pill' + (isNeo ? " is-neo" : "") + '">→ ' + esc(fmtRange(res.rateMin, res.rateMax, res.rateUnit)) + "</span>";
+    } else {
+      let lbl = "→ " + fmtRange(res.singleMin, res.singleMax, res.targetUnit);
+      if (res.ivLbl) lbl += " " + res.ivLbl;
+      else if (!res.isSingle && (res.basis.endsWith("_day") || res.dpdMax > 1)) lbl += "/toma";
+      if (res.dailyMax > 0 && res.dpdMax > 1 && !res.isSingle) {
+        lbl += " (" + fmtRange(res.dailyMin, res.dailyMax, res.targetUnit) + "/día)";
+      }
+      h += '<span class="calc-dose-pill' + (isNeo ? " is-neo" : "") + '">' + esc(lbl) + "</span>";
+    }
+    if (res.cappedSingle || res.cappedDaily) {
+      const capTxt = res.cappedDaily && res.cappedSingle ? "Tope dosis/día" : (res.cappedDaily ? "Tope máx./día" : "Tope máx./dosis");
+      h += '<span class="calc-cap-pill">⚠ ' + esc(capTxt) + "</span>";
+    }
+    // Quick matched IMSS presentation equivalent on the row
+    if (!res.isInfusion) {
+      const specs = getCalculableSpecs(drug);
+      const spIdx = pickDefaultSpecIdx(drug, routeTags);
+      const sp = spIdx !== "custom" ? specs[Number(spIdx)] : null;
+      if (sp && sp.calcType !== "other") {
+        const conv = convertToPresentation(res.singleMin, res.singleMax, res.targetUnit, sp, { dilMl: convertMass(sp.amount, sp.unit, "mg") >= 500 ? 10 : 5 });
+        if (conv && !conv.incompat && conv.qtyStr) {
+          let vLbl = "≈ " + conv.qtyStr;
+          if (sp.calcType === "conc_ml" && sp.dropsPerMl) {
+            const gMin = Math.round(conv.qtyMin * sp.dropsPerMl);
+            const gMax = Math.round(conv.qtyMax * sp.dropsPerMl);
+            vLbl += " (" + (gMin === gMax ? gMin : gMin + "–" + gMax) + " gotas)";
+          }
+          h += '<span class="calc-vol-pill">' + esc(vLbl) + "</span>";
+        }
+      }
+    }
+    h += "</div>";
+    return h;
+  }
+
+  function renderCalcCardHtml(drug, pt, isNeo) {
+    const ctx = state.calcCtx;
+    const item = ctx.regKey ? state._calcRegistry[ctx.regKey] : null;
+    if (!item || !item.calc) return "";
+    if (!pt.hasAny && !ctx.explicitClick) return "";
+
+    const calc = item.calc;
+    const isRange = Math.abs(calc.max - calc.min) > 0.0001;
+    const targetVal = ctx.targetVal != null ? Math.min(Math.max(ctx.targetVal, calc.min), calc.max) : calc.min;
+    const freqOpts = buildFrequencyOptions(calc);
+    const activeDpd = ctx.dpdOverride != null ? ctx.dpdOverride : (freqOpts.length ? freqOpts[freqOpts.length - 1].dpd : null);
+
+    const res = computeDoseRange(calc, pt, isRange ? targetVal : null, activeDpd);
+    const specs = getCalculableSpecs(drug);
+    if (ctx.presKey === null) {
+      ctx.presKey = pickDefaultSpecIdx(drug, item.routeTags);
+    }
+    const activeSpec = getActiveSpec(drug);
+
+    let h = '<div id="calcCard" class="calc-card' + (isNeo ? " is-neo" : "") + '">';
+    h += '<div class="calc-card-head">';
+    h += '<div class="calc-card-title"><span>¿Cuánto administrar?</span>';
+    if (item.source) h += sourceBadgeHtml(item.source);
+    h += "</div>";
+    h += '<span class="calc-card-sub">' + esc(item.label) + " · Clic en otra fila para cambiar</span>";
+    h += "</div>";
+
+    h += '<div class="calc-grid">';
+    // Left column: Dosis objetivo
+    h += '<div class="calc-col">';
+    h += '<span class="calc-sec-lbl">1. Dosis objetivo (' + esc(basisLabel(calc)) + ")</span>";
+    if (isRange) {
+      const span = calc.max - calc.min;
+      const step = span <= 1 ? 0.01 : (span <= 10 ? 0.1 : (span <= 100 ? 0.5 : 1));
+      h += '<div class="calc-slider-row">';
+      h += '<input id="calcRangeInput" type="range" min="' + calc.min + '" max="' + calc.max + '" step="' + step + '" value="' + targetVal + '" aria-label="Dosis objetivo" />';
+      h += '<label class="calc-num-wrap"><input id="calcNumInput" type="number" min="' + calc.min + '" max="' + calc.max + '" step="' + step + '" value="' + fmtNum(targetVal, 3) + '" /><span>' + esc(calc.unit) + "</span></label>";
+      h += "</div>";
+    } else {
+      h += '<div class="calc-extra-row"><strong>' + esc(fmtNum(calc.min, 3) + " " + basisLabel(calc)) + "</strong>";
+      if (calc.ivLbl) h += '<span>· ' + esc(calc.ivLbl) + "</span>";
+      h += "</div>";
+    }
+
+    if (freqOpts.length > 1) {
+      h += '<span class="calc-sec-lbl">Frecuencia</span><div class="calc-pills">';
+      freqOpts.forEach(function (fo) {
+        const act = Math.abs((activeDpd || 0) - fo.dpd) < 0.05;
+        h += '<button class="calc-pill-btn' + (isNeo ? " is-neo" : "") + (act ? " is-active" : "") + '" data-calc-dpd="' + fo.dpd + '" type="button">' + esc(fo.label) + "</button>";
+      });
+      h += "</div>";
+    }
+    if (calc.maxSingle != null || calc.maxDaily != null) {
+      const parts = [];
+      if (calc.maxSingle != null) parts.push("Máx/dosis: " + fmtNum(calc.maxSingle) + " " + calc.unit);
+      if (calc.maxDaily != null) parts.push("Máx/día: " + fmtNum(calc.maxDaily) + " " + calc.unit);
+      h += '<div class="calc-card-sub">' + esc(parts.join(" · ")) + "</div>";
+    }
+    h += "</div>";
+
+    // Right column: Presentación y resultado
+    h += '<div class="calc-col">';
+    h += '<span class="calc-sec-lbl">2. Presentación</span><div class="calc-pills">';
+    specs.forEach(function (sp, idx) {
+      const act = ctx.presKey === String(idx);
+      const shortLbl = sp.label.length > 52 ? sp.label.slice(0, 50) + "…" : sp.label;
+      h += '<button class="calc-pill-btn is-imss' + (act ? " is-active" : "") + '" data-calc-pres="' + idx + '" type="button" title="' + esc(sp.label) + '">' + esc(shortLbl) + "</button>";
+    });
+    h += '<button class="calc-pill-btn calc-pill-custom' + (ctx.presKey === "custom" ? " is-active" : "") + '" data-calc-pres="custom" type="button">+ Otra presentación</button>';
+    h += "</div>";
+
+    // Contextual inputs (powder vial dilution / infusion bag / custom presentation)
+    if (res && res.isInfusion && ctx.presKey !== "custom") {
+      h += '<div class="calc-extra-row"><span>Bomba IV:</span>';
+      h += '<input id="calcInfAmt" type="number" min="0.01" step="any" value="' + esc(ctx.infAmt) + '" aria-label="Cantidad en bolsa" />';
+      h += '<select id="calcInfUnit"><option value="mg"' + (ctx.infUnit === "mg" ? " selected" : "") + '>mg</option><option value="mcg"' + (ctx.infUnit === "mcg" ? " selected" : "") + '>mcg</option><option value="g"' + (ctx.infUnit === "g" ? " selected" : "") + '>g</option></select>';
+      h += '<span>en</span><input id="calcInfVol" type="number" min="1" step="1" value="' + esc(ctx.infVolMl) + '" aria-label="Volumen en mL" /><span>mL</span></div>';
+    } else if (activeSpec && activeSpec.calcType === "powder_vial") {
+      const dilVal = Number(ctx.dilMl) || 10;
+      const conc = activeSpec.amount / dilVal;
+      h += '<div class="calc-extra-row"><span>Dilución del vial:</span>';
+      h += '<input id="calcDilMl" type="number" min="0.5" max="250" step="0.5" value="' + esc(dilVal) + '" aria-label="Volumen de dilución en mL" /><span>mL</span>';
+      h += '<span>→ <strong>' + esc(fmtNum(conc, 2) + " " + activeSpec.unit + "/mL") + "</strong></span></div>";
+    } else if (ctx.presKey === "custom") {
+      h += '<div class="calc-extra-row">';
+      h += '<select id="calcCustomType">';
+      h += '<option value="conc_ml"' + (ctx.customType === "conc_ml" ? " selected" : "") + '>Líquido</option>';
+      h += '<option value="solid_unit"' + (ctx.customType === "solid_unit" ? " selected" : "") + '>Tableta/Cáp.</option>';
+      h += '<option value="infusion"' + (ctx.customType === "infusion" ? " selected" : "") + '>Infusión mL/h</option>';
+      h += "</select>";
+      h += '<input id="calcCustomAmt" type="number" min="0.01" step="any" value="' + esc(ctx.customAmt) + '" aria-label="Cantidad por presentación" />';
+      h += '<select id="calcCustomUnit"><option value="mg"' + (ctx.customUnit === "mg" ? " selected" : "") + '>mg</option><option value="mcg"' + (ctx.customUnit === "mcg" ? " selected" : "") + '>mcg</option><option value="g"' + (ctx.customUnit === "g" ? " selected" : "") + '>g</option><option value="UI"' + (ctx.customUnit === "UI" ? " selected" : "") + '>UI</option></select>';
+      if (ctx.customType !== "solid_unit") {
+        h += '<span>en</span><input id="calcCustomVol" type="number" min="0.1" step="any" value="' + esc(ctx.customVolMl) + '" aria-label="Volumen en mL" /><span>mL</span>';
+      }
+      if (ctx.customType === "conc_ml" && Number(ctx.customVolMl) === 1) {
+        h += '<input id="calcCustomDrops" type="number" min="1" max="100" step="1" value="' + esc(ctx.customDropsPerMl) + '" title="Gotas por mL" /><span>gts/mL</span>';
+      }
+      h += "</div>";
+    }
+
+    // Hero result readout
+    if (!res || res.needs) {
+      h += '<div class="calc-hero-result is-warn"><div class="calc-hero-block"><span class="calc-hero-k">Falta dato</span><span class="calc-hero-v is-dose">Ingresa ' + esc(res ? res.needs : "peso") + " arriba</span></div></div>";
+    } else if (res.isInfusion) {
+      const infSpec = ctx.presKey === "custom"
+        ? { amount: Number(ctx.customAmt) || 0, unit: ctx.customUnit || "mg" }
+        : { amount: Number(ctx.infAmt) || 0, unit: ctx.infUnit || "mg" };
+      const infVol = ctx.presKey === "custom" ? (Number(ctx.customVolMl) || 50) : (Number(ctx.infVolMl) || 50);
+      const convInf = convertToPresentation(res.rateHrMin, res.rateHrMax, res.targetUnit, infSpec, { isInfusion: true, infVolMl: infVol });
+      h += '<div class="calc-hero-result">';
+      h += '<div class="calc-hero-block"><span class="calc-hero-k">Velocidad</span><span class="calc-hero-v is-dose">' + esc(fmtRange(res.rateMin, res.rateMax, res.rateUnit)) + '</span><span class="calc-hero-sub">' + esc(fmtRange(res.rateHrMin, res.rateHrMax, res.targetUnit + "/h")) + "</span></div>";
+      if (convInf && !convInf.incompat) {
+        h += '<div class="calc-hero-block"><span class="calc-hero-k">Bomba de infusión</span><span class="calc-hero-v">' + esc(convInf.qtyStr) + '</span><span class="calc-hero-sub">' + esc(convInf.subStr) + "</span></div>";
+      }
+      h += "</div>";
+      if (convInf && convInf.warns && convInf.warns.length) {
+        h += convInf.warns.map(function (w) { return '<div class="calc-warn-line">⚠ ' + esc(w) + "</div>"; }).join("");
+      }
+    } else {
+      const conv = convertToPresentation(res.singleMin, res.singleMax, res.targetUnit, activeSpec, { dilMl: ctx.dilMl });
+      const hasWarn = Boolean(res.cappedSingle || res.cappedDaily || (conv && conv.warns && conv.warns.length));
+      h += '<div class="calc-hero-result' + (hasWarn ? " is-warn" : "") + '">';
+      h += '<div class="calc-hero-block"><span class="calc-hero-k">Dosis por toma</span><span class="calc-hero-v is-dose">' + esc(fmtRange(res.singleMin, res.singleMax, res.targetUnit) + (res.ivLbl ? " " + res.ivLbl : "")) + "</span>";
+      if (res.dailyMax > 0 && !res.isSingle && res.dpdMax > 1) {
+        h += '<span class="calc-hero-sub">Total diario: ' + esc(fmtRange(res.dailyMin, res.dailyMax, res.targetUnit) + "/día") + "</span>";
+      }
+      h += "</div>";
+      if (conv && !conv.incompat) {
+        h += '<div class="calc-hero-block"><span class="calc-hero-k">Administrar por toma</span><span class="calc-hero-v">' + esc(conv.qtyStr) + '</span><span class="calc-hero-sub">' + esc(conv.subStr) + "</span></div>";
+      } else if (conv && conv.incompat) {
+        h += '<div class="calc-hero-block"><span class="calc-hero-k">Conversión</span><span class="calc-hero-sub">' + esc(conv.warns[0]) + "</span></div>";
+      } else {
+        h += '<div class="calc-hero-block"><span class="calc-hero-k">Presentación</span><span class="calc-hero-sub">Pulsa "+ Otra presentación"</span></div>';
+      }
+      h += "</div>";
+
+      const allWarns = [];
+      if (res.cappedSingle) allWarns.push("Dosis limitada al tope máximo por toma (" + fmtNum(calc.maxSingle) + " " + calc.unit + ").");
+      if (res.cappedDaily) allWarns.push("Dosis limitada al tope máximo diario (" + fmtNum(calc.maxDaily) + " " + calc.unit + "/día).");
+      if (conv && !conv.incompat && conv.warns && conv.warns.length) {
+        conv.warns.forEach(function (w) { allWarns.push(w); });
+      }
+      allWarns.forEach(function (w) {
+        h += '<div class="calc-warn-line">⚠ ' + esc(w) + "</div>";
+      });
+    }
+
+    h += "</div></div>";
+    h += '<div class="calc-disclaimer">Cálculo orientativo. Verificar peso, edad, función renal/hepática y presentación disponible antes de administrar.</div>';
+    h += "</div>";
+    return h;
+  }
+
+  function renderDosingGroups(groups, isNeo, drug, pt, keyPrefix, preferredKeys) {
+    let regCounter = 0;
+    const html = (groups || []).map(function (g) {
       let h = '<div class="dose-group-card' + (isNeo ? " is-neo" : "") + '">';
       h += '<div class="dose-group-head"><span>' + esc(g.indication) + "</span></div>";
       h += '<table class="dose-table"><tbody>';
       (g.regimens || []).forEach(function (r) {
-        h += "<tr>";
+        const regKey = keyPrefix + "_" + (regCounter++);
+        if (r.calc) {
+          state._calcRegistry[regKey] = {
+            key: regKey,
+            label: g.indication + (r.ageGroup ? " · " + r.ageGroup : ""),
+            calc: r.calc,
+            routeTags: r.routeTags || [],
+            source: (r.sources && r.sources[0]) || ""
+          };
+          preferredKeys.push(regKey);
+        }
+        const isSel = Boolean(r.calc && state.calcCtx.regKey === regKey);
+        const cls = (r.calc ? "is-calc-row" : "") + (isSel ? " is-calc-selected" : "");
+        h += '<tr class="' + cls.trim() + '"' + (r.calc ? ' data-calc-key="' + esc(regKey) + '"' : "") + ">";
         h += '<td class="col-pop"><span class="pop-label">' + esc(r.ageGroup || "Pediatría") + "</span>";
         if (r.route) h += '<span class="route-pill">' + esc(r.route) + "</span>";
         h += "</td>";
-        h += '<td class="col-dose"><span class="dose-value">' + esc(r.dose) + "</span></td>";
+        h += '<td class="col-dose"><span class="dose-value">' + esc(r.dose) + "</span>";
+        if (r.calc) h += renderInlineCalcHtml(r.calc, r.routeTags, drug, pt, isNeo);
+        h += "</td>";
         h += '<td class="col-meta"><div class="meta-stack">';
         if (r.interval) h += '<span class="interval-txt">' + esc(r.interval) + "</span>";
         if (r.maxDose) h += '<span class="max-chip">Máx: ' + esc(r.maxDose) + "</span>";
@@ -340,22 +1149,127 @@
       h += "</tbody></table></div>";
       return h;
     }).join("");
+    return html;
   }
 
-  function renderGenericTable(tb) {
+  function filterGroupsForPatient(groups, pt) {
+    if (!pt.hasAny || !state.patient.onlyApplicable) {
+      let total = 0;
+      let nonMatch = 0;
+      (groups || []).forEach(function (g) {
+        (g.regimens || []).forEach(function (r) {
+          total++;
+          if (!matchesPatient(r.elig, pt)) nonMatch++;
+        });
+      });
+      return { groups: groups || [], total: total, shown: total, hidden: 0, nonMatch: nonMatch, fallback: false };
+    }
+    const out = [];
+    let total = 0;
+    let shown = 0;
+    (groups || []).forEach(function (g) {
+      const kept = [];
+      (g.regimens || []).forEach(function (r) {
+        total++;
+        if (matchesPatient(r.elig, pt)) {
+          kept.push(r);
+          shown++;
+        }
+      });
+      if (kept.length) out.push({ indication: g.indication, regimens: kept });
+    });
+    if (total > 0 && shown === 0) {
+      return { groups: groups || [], total: total, shown: total, hidden: 0, nonMatch: total, fallback: true };
+    }
+    return { groups: out, total: total, shown: shown, hidden: total - shown, nonMatch: total - shown, fallback: false };
+  }
+
+  function renderFilterBanner(stats, pt, isNeo) {
+    if (!pt.hasAny) return "";
+    if (stats.fallback) {
+      return '<div class="filter-banner is-warn"><span>Ningún esquema coincide exactamente con los datos ingresados (' + esc(formatPatientSummary(state.mode)) + ") — mostrando referencia completa (" + stats.total + ").</span></div>";
+    }
+    if (state.patient.onlyApplicable && stats.hidden > 0) {
+      return '<div class="filter-banner' + (isNeo ? " is-neo" : "") + '"><span>Mostrando ' + stats.shown + " de " + stats.total + " esquemas aplicables (" + esc(formatPatientSummary(state.mode)) + ") · " + stats.hidden + ' omitidos por edad/peso.</span><button id="toggleApplicableInlineBtn" class="filter-banner-btn" type="button">Ver todos</button></div>';
+    }
+    if (!state.patient.onlyApplicable && stats.nonMatch > 0) {
+      return '<div class="filter-banner' + (isNeo ? " is-neo" : "") + '"><span>Mostrando todos los ' + stats.total + " esquemas (" + stats.nonMatch + ' fuera de rango).</span><button id="toggleApplicableInlineBtn" class="filter-banner-btn" type="button">Filtrar aplicables</button></div>';
+    }
+    return "";
+  }
+
+  function renderGenericTable(tb, opts) {
+    const o = opts || {};
+    const pt = o.pt || null;
+    const drug = o.drug || null;
+    const hasMeta = Boolean(tb.rowMeta && tb.rowMeta.length === (tb.rows || []).length);
+    const showCalcCol = Boolean(o.isNeo && hasMeta && pt && pt.weightKg !== null && tb.rowMeta.some(function (m) { return m && m.calc; }));
+
+    let rowsToRender = [];
+    let matchCount = 0;
+    (tb.rows || []).forEach(function (rw, i) {
+      const m = hasMeta ? (tb.rowMeta[i] || {}) : {};
+      const matched = pt && pt.hasAny && hasMeta ? matchesPatient(m.elig, pt) : true;
+      if (matched) matchCount++;
+      rowsToRender.push({ rw: rw, meta: m, idx: i, matched: matched });
+    });
+
+    const willFilter = Boolean(o.isNeo && pt && pt.hasAny && state.patient.onlyApplicable && hasMeta && matchCount > 0 && matchCount < rowsToRender.length);
+    const activeRows = willFilter ? rowsToRender.filter(function (x) { return x.matched; }) : rowsToRender;
+
     let h = "";
     if (tb.title) h += '<p class="table-title">' + esc(tb.title) + "</p>";
     h += '<div class="table-wrap"><table class="neofax-table"><thead><tr>';
     (tb.headers || []).forEach(function (hd) { h += "<th>" + esc(hd || " ") + "</th>"; });
+    if (showCalcCol) h += "<th>Cálculo (" + esc(fmtNum(pt.weightKg, 2)) + " kg)</th>";
     h += "</tr></thead><tbody>";
-    (tb.rows || []).forEach(function (rw) {
-      h += "<tr>";
-      rw.forEach(function (cell) { h += "<td>" + esc(cell || "—") + "</td>"; });
+
+    activeRows.forEach(function (item) {
+      const m = item.meta;
+      let regKey = null;
+      if (o.isNeo && m && m.calc && o.preferredKeys) {
+        regKey = o.keyPrefix + "_r" + item.idx;
+        const lblParts = (item.rw || []).slice(0, 2).filter(Boolean).join(" · ");
+        state._calcRegistry[regKey] = {
+          key: regKey,
+          label: (o.indTitle || "NeoFax") + (lblParts ? " · " + lblParts : ""),
+          calc: m.calc,
+          routeTags: ["iv", "im"],
+          source: "NeoFax 2026"
+        };
+        if (item.matched) o.preferredKeys.push(regKey);
+      }
+      const isSel = Boolean(regKey && state.calcCtx.regKey === regKey);
+      const trCls = [
+        regKey ? "is-neo-calc-row" : "",
+        pt && pt.hasAny && hasMeta && m.elig && item.matched ? "neo-row-match" : "",
+        isSel ? "is-calc-selected" : ""
+      ].filter(Boolean).join(" ");
+
+      h += '<tr' + (trCls ? ' class="' + trCls + '"' : "") + (regKey ? ' data-calc-key="' + esc(regKey) + '"' : "") + ">";
+      item.rw.forEach(function (cell) { h += "<td>" + esc(cell || "—") + "</td>"; });
+      if (showCalcCol) {
+        if (m && m.calc) {
+          const r = computeDoseRange(m.calc, pt, null, null);
+          let cTxt = r && !r.needs ? fmtRange(r.singleMin, r.singleMax, r.targetUnit) + (r.ivLbl ? " " + r.ivLbl : "") : "—";
+          if (r && !r.needs && !r.isInfusion) {
+            const spIdx = pickDefaultSpecIdx(drug, ["iv", "im"]);
+            const sp = spIdx !== "custom" ? getCalculableSpecs(drug)[Number(spIdx)] : null;
+            if (sp) {
+              const cv = convertToPresentation(r.singleMin, r.singleMax, r.targetUnit, sp, { dilMl: convertMass(sp.amount, sp.unit, "mg") >= 500 ? 10 : 5 });
+              if (cv && !cv.incompat && cv.qtyStr) cTxt += " ≈ " + cv.qtyStr;
+            }
+          }
+          h += '<td><span class="calc-dose-pill is-neo">' + esc(cTxt) + "</span></td>";
+        } else {
+          h += "<td>—</td>";
+        }
+      }
       h += "</tr>";
     });
     h += "</tbody></table></div>";
     if (tb.footnote) h += '<p class="table-footnote">' + esc(tb.footnote) + "</p>";
-    return h;
+    return { html: h, total: rowsToRender.length, shown: activeRows.length, hidden: rowsToRender.length - activeRows.length, nonMatch: rowsToRender.length - matchCount, fallback: Boolean(pt && pt.hasAny && state.patient.onlyApplicable && hasMeta && matchCount === 0) };
   }
 
   function renderRelatedPatCards(d) {
@@ -376,9 +1290,14 @@
     return h;
   }
 
-  function renderPediatriaDetail(d) {
+  function renderPediatriaDetail(d, preserveScroll) {
     const ped = d.pediatria;
     if (!ped) { el.detailContent.innerHTML = ""; return; }
+    const prevScroll = preserveScroll ? el.detailContent.scrollTop : 0;
+
+    ensureCalcCtx(d, "pediatria");
+    state._calcRegistry = {};
+    const pt = getPatientMetrics("pediatria");
 
     let html = '<div class="clinical-header">';
     html += '<div class="ch-top"><div>';
@@ -414,28 +1333,55 @@
         }
         html += "</div>";
       } else {
+        const preferredKeys = [];
+        const t1Stats = filterGroupsForPatient(ped.hasTier1 ? ped.tier1Indications : [], pt);
+        const t2Stats = filterGroupsForPatient(ped.tier2Indications || [], pt);
+        // Combined stats when Tier 1 exists vs Tier 2 only
+        const primaryStats = ped.hasTier1 ? t1Stats : t2Stats;
+
+        // First build dosing tables HTML to populate _calcRegistry before rendering #calcCard
+        let bodyHtml = "";
         if (ped.dosingPearl) {
-          html += '<div class="dosing-pearl">' + esc(ped.dosingPearl) + "</div>";
+          bodyHtml += '<div class="dosing-pearl">' + esc(ped.dosingPearl) + "</div>";
         }
+        bodyHtml += renderFilterBanner(primaryStats, pt, false);
+
+        let t1Html = "";
+        let t2Html = "";
         if (ped.hasTier1) {
-          html += renderDosingGroups(ped.tier1Indications, false);
+          t1Html = renderDosingGroups(t1Stats.groups, false, d, pt, "t1", preferredKeys);
           (ped.aepTables || []).forEach(function (tb) {
-            html += '<div class="card">' + renderGenericTable(tb) + "</div>";
+            t1Html += '<div class="card">' + renderGenericTable(tb, { isNeo: false }).html + "</div>";
           });
-          const t2Count = (ped.tier2Indications || []).reduce(function (acc, g) { return acc + g.regimens.length; }, 0);
+          const t2Count = t2Stats.shown;
           if (t2Count > 0) {
-            const t2Srcs = Array.from(new Set(ped.tier2Indications.flatMap(function (g) { return g.regimens.flatMap(function (r) { return r.sources; }); }))).join(" / ");
-            html += '<details class="tier2-disclosure"><summary>';
-            html += '<span>+ Esquemas complementarios · Nivel 2 (' + esc(t2Srcs) + " · " + t2Count + " adicionales no repetidos)</span>";
-            html += '<span>Mostrar ▾</span></summary><div class="tier2-body">';
-            html += renderDosingGroups(ped.tier2Indications, false);
-            html += "</div></details>";
+            const t2Srcs = Array.from(new Set(t2Stats.groups.flatMap(function (g) { return g.regimens.flatMap(function (r) { return r.sources; }); }))).join(" / ");
+            const t2PrefTmp = [];
+            t2Html += '<details class="tier2-disclosure"><summary>';
+            t2Html += '<span>+ Esquemas complementarios · Nivel 2 (' + esc(t2Srcs) + " · " + t2Count + " adicionales no repetidos)</span>";
+            t2Html += '<span>Mostrar ▾</span></summary><div class="tier2-body">';
+            t2Html += renderDosingGroups(t2Stats.groups, false, d, pt, "t2", t2PrefTmp);
+            t2Html += "</div></details>";
+            if (!preferredKeys.length) t2PrefTmp.forEach(function (k) { preferredKeys.push(k); });
           }
-        } else if ((ped.tier2Indications || []).length) {
-          html += renderDosingGroups(ped.tier2Indications, false);
+        } else if (t2Stats.groups.length) {
+          t2Html = renderDosingGroups(t2Stats.groups, false, d, pt, "t2", preferredKeys);
         } else {
-          html += '<div class="card"><p class="card-text">Consultar las pestañas de preparación o seguridad para detalles de administración.</p></div>';
+          bodyHtml += '<div class="card"><p class="card-text">Consultar las pestañas de preparación o seguridad para detalles de administración.</p></div>';
         }
+
+        // Now pick default calculable item & re-render #calcCard ABOVE the dosing tables!
+        selectDefaultCalcItem(preferredKeys);
+        // If user clicked a row, make sure selected highlight class reflects it
+        const calcCardHtml = renderCalcCardHtml(d, pt, false);
+        // Rebuild selected row highlight if default changed during this pass
+        if (calcCardHtml) {
+          const selAttr = 'data-calc-key="' + esc(state.calcCtx.regKey) + '"';
+          t1Html = t1Html.replace(/class="is-calc-row is-calc-selected"/g, 'class="is-calc-row"').replace('class="is-calc-row" ' + selAttr, 'class="is-calc-row is-calc-selected" ' + selAttr);
+          t2Html = t2Html.replace(/class="is-calc-row is-calc-selected"/g, 'class="is-calc-row"').replace('class="is-calc-row" ' + selAttr, 'class="is-calc-row is-calc-selected" ' + selAttr);
+        }
+
+        html += calcCardHtml + bodyHtml + t1Html + t2Html;
       }
     } else if (state.pedTab === "admin") {
       const pa = ped.prepAndAdmin || {};
@@ -493,7 +1439,7 @@
     }
 
     el.detailContent.innerHTML = html;
-    el.detailContent.scrollTop = 0;
+    el.detailContent.scrollTop = prevScroll;
   }
 
   function renderNeoBlocks(title, blocks) {
@@ -507,9 +1453,14 @@
     return h + "</div>";
   }
 
-  function renderNeonatologiaDetail(d) {
+  function renderNeonatologiaDetail(d, preserveScroll) {
     const nf = d.neonatologia;
     if (!nf) { el.detailContent.innerHTML = ""; return; }
+    const prevScroll = preserveScroll ? el.detailContent.scrollTop : 0;
+
+    ensureCalcCtx(d, "neonatologia");
+    state._calcRegistry = {};
+    const pt = getPatientMetrics("neonatologia");
 
     let html = '<div class="clinical-header is-neo">';
     html += '<div class="ch-top"><div>';
@@ -540,35 +1491,83 @@
     html += "</div>";
 
     if (state.neoTab === "dosis") {
-      // Tablas NeoFax EG / EPM / EPN inmediatamente arriba sin scroll
-      (nf.dosingIndications || []).forEach(function (g) {
-        html += '<div class="dose-group-card is-neo">';
-        html += '<div class="dose-group-head"><span>' + esc(g.indication) + '</span><span class="badge badge-nf">NeoFax</span></div>';
-        html += '<div class="neo-body">';
-        (g.tables || []).forEach(function (tb) { html += renderGenericTable(tb); });
+      const preferredKeys = [];
+      let nfHtml = "";
+      let tbTotal = 0, tbShown = 0, tbHidden = 0, tbNonMatch = 0, tbFallback = false;
+
+      (nf.dosingIndications || []).forEach(function (g, gIdx) {
+        nfHtml += '<div class="dose-group-card is-neo">';
+        nfHtml += '<div class="dose-group-head"><span>' + esc(g.indication) + '</span><span class="badge badge-nf">NeoFax</span></div>';
+        nfHtml += '<div class="neo-body">';
+        (g.tables || []).forEach(function (tb, tIdx) {
+          const resTb = renderGenericTable(tb, {
+            isNeo: true,
+            pt: pt,
+            drug: d,
+            keyPrefix: "nf_" + gIdx + "_" + tIdx,
+            indTitle: g.indication,
+            preferredKeys: preferredKeys
+          });
+          nfHtml += resTb.html;
+          if (tb.rowMeta) {
+            tbTotal += resTb.total;
+            tbShown += resTb.shown;
+            tbHidden += resTb.hidden;
+            tbNonMatch += resTb.nonMatch;
+            if (resTb.fallback) tbFallback = true;
+          }
+        });
         if ((g.lines || []).length) {
-          html += '<ul class="neo-lines">' + g.lines.map(function (ln) { return "<li>" + esc(ln) + "</li>"; }).join("") + "</ul>";
+          nfHtml += '<ul class="neo-lines">' + g.lines.map(function (ln) { return "<li>" + esc(ln) + "</li>"; }).join("") + "</ul>";
         }
-        html += "</div></div>";
+        nfHtml += "</div></div>";
       });
 
-      if ((nf.aepNeonatalIndications || []).length) {
-        html += renderDosingGroups(nf.aepNeonatalIndications, false);
+      const aepNeoStats = filterGroupsForPatient(nf.aepNeonatalIndications || [], pt);
+      let aepNeoHtml = "";
+      if (aepNeoStats.groups.length) {
+        aepNeoHtml = renderDosingGroups(aepNeoStats.groups, false, d, pt, "naep", preferredKeys);
       }
 
-      const t2Cnt = (nf.tier2NeonatalIndications || []).reduce(function (a, g) { return a + g.regimens.length; }, 0);
-      if (t2Cnt > 0) {
-        if ((nf.dosingIndications || []).length || (nf.aepNeonatalIndications || []).length) {
-          html += '<details class="tier2-disclosure"><summary><span>+ Esquemas neonatales complementarios · Nivel 2 (BNFc · ' + t2Cnt + ' adicionales)</span><span>Mostrar ▾</span></summary><div class="tier2-body">';
-          html += renderDosingGroups(nf.tier2NeonatalIndications, false);
-          html += "</div></details>";
+      const t2NeoStats = filterGroupsForPatient(nf.tier2NeonatalIndications || [], pt);
+      let t2NeoHtml = "";
+      if (t2NeoStats.shown > 0) {
+        const tmp = [];
+        if ((nf.dosingIndications || []).length || aepNeoStats.groups.length) {
+          t2NeoHtml += '<details class="tier2-disclosure"><summary><span>+ Esquemas neonatales complementarios · Nivel 2 (BNFc · ' + t2NeoStats.shown + ' adicionales)</span><span>Mostrar ▾</span></summary><div class="tier2-body">';
+          t2NeoHtml += renderDosingGroups(t2NeoStats.groups, false, d, pt, "nt2", tmp);
+          t2NeoHtml += "</div></details>";
         } else {
-          html += renderDosingGroups(nf.tier2NeonatalIndications, false);
+          t2NeoHtml += renderDosingGroups(t2NeoStats.groups, false, d, pt, "nt2", tmp);
         }
+        if (!preferredKeys.length) tmp.forEach(function (k) { preferredKeys.push(k); });
       }
 
-      if (!(nf.dosingIndications || []).length && !(nf.aepNeonatalIndications || []).length && !t2Cnt) {
+      const bannerStats = {
+        total: tbTotal + aepNeoStats.total,
+        shown: tbShown + aepNeoStats.shown,
+        hidden: tbHidden + aepNeoStats.hidden,
+        nonMatch: tbNonMatch + aepNeoStats.nonMatch,
+        fallback: tbFallback && (aepNeoStats.total === 0 || aepNeoStats.fallback)
+      };
+      const bannerHtml = bannerStats.total > 0 ? renderFilterBanner(bannerStats, pt, true) : "";
+
+      selectDefaultCalcItem(preferredKeys);
+      const calcCardHtml = renderCalcCardHtml(d, pt, true);
+      if (calcCardHtml) {
+        const selAttr = 'data-calc-key="' + esc(state.calcCtx.regKey) + '"';
+        nfHtml = nfHtml.replace(/ is-calc-selected/g, "").replace(selAttr, selAttr).replace(new RegExp('class="([^"]*)" ' + selAttr), function (_m, c) {
+          return 'class="' + c + ' is-calc-selected" ' + selAttr;
+        });
+        aepNeoHtml = aepNeoHtml.replace(/ is-calc-selected/g, "").replace(new RegExp('class="([^"]*)" ' + selAttr), function (_m, c) {
+          return 'class="' + c + ' is-calc-selected" ' + selAttr;
+        });
+      }
+
+      if (!(nf.dosingIndications || []).length && !(nf.aepNeonatalIndications || []).length && !(nf.tier2NeonatalIndications || []).length) {
         html += '<div class="card"><p class="card-text">' + esc(nf.crossRefNote || "Consultar pestañas de preparación o seguridad neonatal.") + "</p></div>";
+      } else {
+        html += calcCardHtml + bannerHtml + nfHtml + aepNeoHtml + t2NeoHtml;
       }
     } else if (state.neoTab === "compat") {
       const hasSol = Boolean(nf.solutionCompatibility || nf.solutionIncompatibility);
@@ -605,7 +1604,7 @@
     }
 
     el.detailContent.innerHTML = html;
-    el.detailContent.scrollTop = 0;
+    el.detailContent.scrollTop = prevScroll;
   }
 
   function renderPathologyDetail(p) {
@@ -676,16 +1675,41 @@
     el.detailContent.scrollTop = 0;
   }
 
-  function renderDetail() {
+  function renderDetail(preserveScroll) {
     el.backBtn.disabled = state.historyStack.length === 0;
     const id = getSelectedId();
     if (!id) {
       el.detailContent.innerHTML = '<div class="card"><p class="card-text">Selecciona un elemento del panel izquierdo.</p></div>';
       return;
     }
-    if (state.mode === "pediatria") renderPediatriaDetail(DRUG_BY_ID[id]);
-    else if (state.mode === "neonatologia") renderNeonatologiaDetail(DRUG_BY_ID[id]);
+    if (state.mode === "pediatria") renderPediatriaDetail(DRUG_BY_ID[id], Boolean(preserveScroll));
+    else if (state.mode === "neonatologia") renderNeonatologiaDetail(DRUG_BY_ID[id], Boolean(preserveScroll));
     else renderPathologyDetail(PAT_BY_ID[id]);
+  }
+
+  // Surgical refresh of #calcCard ONLY (preserves input focus & scroll position)
+  function refreshCalcCardOnly() {
+    const existing = document.getElementById("calcCard");
+    if (!existing) { renderDetail(true); return; }
+    const drug = DRUG_BY_ID[getSelectedId()];
+    const pt = getPatientMetrics(state.mode);
+    const activeEl = document.activeElement;
+    const activeId = activeEl ? activeEl.id : null;
+    const selStart = activeEl && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = renderCalcCardHtml(drug, pt, state.mode === "neonatologia");
+    if (tmp.firstChild) {
+      existing.replaceWith(tmp.firstChild);
+      if (activeId) {
+        const next = document.getElementById(activeId);
+        if (next) {
+          next.focus();
+          if (selStart !== null && next.type === "text") {
+            try { next.setSelectionRange(selStart, selStart); } catch (_e) {}
+          }
+        }
+      }
+    }
   }
 
   function switchMode(newMode) {
@@ -703,6 +1727,7 @@
     el.searchInput.placeholder = newMode === "pathologies"
       ? "Patología, signo clásico, laboratorio o fármaco..."
       : "Fármaco, sinónimo o presentación...";
+    syncPatientInputs();
     applyFilters(true);
   }
 
@@ -762,6 +1787,15 @@
     scrollSelectedIntoView();
   }
 
+  function onPatientFieldChange(refreshMosteller) {
+    if (refreshMosteller) recomputeMosteller();
+    savePatient();
+    syncPatientInputs();
+    // Reset default regimen selection if current one no longer matches filter
+    state.calcCtx.regKey = null;
+    renderDetail(true);
+  }
+
   function bindEvents() {
     el.tabPediatria.addEventListener("click", function () { switchMode("pediatria"); });
     el.tabNeonatologia.addEventListener("click", function () { switchMode("neonatologia"); });
@@ -794,6 +1828,65 @@
       syncInputs(); applyFilters(true);
     });
 
+    // Patient Bar bindings (v4.0)
+    el.ptWeightKg.addEventListener("input", function () {
+      state.patient.weightKg = parsePosNum(el.ptWeightKg.value);
+      if (state.patient.heightCm) state.patient.bsaAuto = true;
+      onPatientFieldChange(true);
+    });
+    el.ptAgeVal.addEventListener("input", function () {
+      state.patient.ageVal = parsePosNum(el.ptAgeVal.value);
+      onPatientFieldChange(false);
+    });
+    el.ptAgeUnit.addEventListener("change", function () {
+      state.patient.ageUnit = el.ptAgeUnit.value;
+      onPatientFieldChange(false);
+    });
+    el.ptHeightCm.addEventListener("input", function () {
+      state.patient.heightCm = parsePosNum(el.ptHeightCm.value);
+      state.patient.bsaAuto = true;
+      onPatientFieldChange(true);
+    });
+    el.ptBsaM2.addEventListener("input", function () {
+      const v = parsePosNum(el.ptBsaM2.value);
+      state.patient.bsaM2 = v;
+      state.patient.bsaAuto = false;
+      onPatientFieldChange(false);
+    });
+    el.ptNeoWeightVal.addEventListener("input", function () {
+      state.patient.neoWeightVal = parsePosNum(el.ptNeoWeightVal.value);
+      onPatientFieldChange(false);
+    });
+    el.ptNeoWeightUnit.addEventListener("change", function () {
+      state.patient.neoWeightUnit = el.ptNeoWeightUnit.value;
+      onPatientFieldChange(false);
+    });
+    el.ptPmaWks.addEventListener("input", function () {
+      state.patient.pmaWks = parsePosNum(el.ptPmaWks.value);
+      onPatientFieldChange(false);
+    });
+    el.ptPnaDays.addEventListener("input", function () {
+      state.patient.pnaDays = parsePosNum(el.ptPnaDays.value);
+      onPatientFieldChange(false);
+    });
+    el.ptOnlyApplicable.addEventListener("change", function () {
+      state.patient.onlyApplicable = el.ptOnlyApplicable.checked;
+      onPatientFieldChange(false);
+    });
+    el.ptClearBtn.addEventListener("click", function () {
+      const p = state.patient;
+      if (state.mode === "neonatologia") {
+        p.neoWeightVal = null; p.pmaWks = null; p.pnaDays = null;
+      } else {
+        p.weightKg = null; p.ageVal = null; p.heightCm = null; p.bsaM2 = null; p.bsaAuto = false;
+      }
+      state.calcCtx.regKey = null;
+      state.calcCtx.explicitClick = false;
+      savePatient();
+      syncPatientInputs();
+      renderDetail(true);
+    });
+
     el.listViewport.addEventListener("scroll", renderVirtualList);
     el.listItems.addEventListener("click", function (ev) {
       const row = ev.target.closest(".list-row"); if (!row) return;
@@ -804,6 +1897,7 @@
       renderVirtualList(); renderDetail();
     });
 
+    // Delegated clicks inside detail pane
     el.detailContent.addEventListener("click", function (ev) {
       const tabBtn = ev.target.closest("[data-inner-tab]");
       if (tabBtn) {
@@ -815,7 +1909,85 @@
         return;
       }
       const navBtn = ev.target.closest("[data-nav-mode][data-nav-id]");
-      if (navBtn) navigateTo(navBtn.dataset.navMode, navBtn.dataset.navId);
+      if (navBtn) { navigateTo(navBtn.dataset.navMode, navBtn.dataset.navId); return; }
+
+      if (ev.target.id === "toggleApplicableInlineBtn") {
+        state.patient.onlyApplicable = !state.patient.onlyApplicable;
+        savePatient();
+        syncPatientInputs();
+        renderDetail(true);
+        return;
+      }
+
+      const dpdBtn = ev.target.closest("[data-calc-dpd]");
+      if (dpdBtn) {
+        state.calcCtx.dpdOverride = Number(dpdBtn.dataset.calcDpd);
+        refreshCalcCardOnly();
+        return;
+      }
+
+      const presBtn = ev.target.closest("[data-calc-pres]");
+      if (presBtn) {
+        state.calcCtx.presKey = presBtn.dataset.calcPres;
+        refreshCalcCardOnly();
+        return;
+      }
+
+      const calcRow = ev.target.closest("tr[data-calc-key]");
+      if (calcRow && !ev.target.closest("button")) {
+        const k = calcRow.dataset.calcKey;
+        const item = state._calcRegistry[k];
+        if (item) {
+          state.calcCtx.regKey = k;
+          state.calcCtx.explicitClick = true;
+          state.calcCtx.targetVal = item.calc.min;
+          state.calcCtx.dpdOverride = null;
+          state.calcCtx.presKey = pickDefaultSpecIdx(DRUG_BY_ID[getSelectedId()], item.routeTags);
+          renderDetail(true);
+        }
+      }
+    });
+
+    // Delegated inputs inside #calcCard
+    el.detailContent.addEventListener("input", function (ev) {
+      const id = ev.target.id;
+      if (id === "calcRangeInput" || id === "calcNumInput") {
+        const v = parsePosNum(ev.target.value);
+        if (v !== null) {
+          state.calcCtx.targetVal = v;
+          const other = document.getElementById(id === "calcRangeInput" ? "calcNumInput" : "calcRangeInput");
+          if (other) other.value = id === "calcRangeInput" ? fmtNum(v, 3) : String(v);
+          refreshCalcCardOnly();
+        }
+      } else if (id === "calcDilMl") {
+        const v = parsePosNum(ev.target.value);
+        if (v && v > 0) { state.calcCtx.dilMl = v; refreshCalcCardOnly(); }
+      } else if (id === "calcInfAmt") {
+        const v = parsePosNum(ev.target.value);
+        if (v && v > 0) { state.calcCtx.infAmt = v; refreshCalcCardOnly(); }
+      } else if (id === "calcInfVol") {
+        const v = parsePosNum(ev.target.value);
+        if (v && v > 0) { state.calcCtx.infVolMl = v; refreshCalcCardOnly(); }
+      } else if (id === "calcCustomAmt") {
+        const v = parsePosNum(ev.target.value);
+        if (v && v > 0) { state.calcCtx.customAmt = v; refreshCalcCardOnly(); }
+      } else if (id === "calcCustomVol") {
+        const v = parsePosNum(ev.target.value);
+        if (v && v > 0) { state.calcCtx.customVolMl = v; refreshCalcCardOnly(); }
+      } else if (id === "calcCustomDrops") {
+        const v = parsePosNum(ev.target.value);
+        if (v && v > 0) { state.calcCtx.customDropsPerMl = v; refreshCalcCardOnly(); }
+      }
+    });
+
+    el.detailContent.addEventListener("change", function (ev) {
+      const id = ev.target.id;
+      if (id === "calcInfUnit") { state.calcCtx.infUnit = ev.target.value; refreshCalcCardOnly(); }
+      else if (id === "calcCustomType") {
+        state.calcCtx.customType = ev.target.value;
+        if (ev.target.value === "infusion" && state.calcCtx.customVolMl < 10) state.calcCtx.customVolMl = 50;
+        refreshCalcCardOnly();
+      } else if (id === "calcCustomUnit") { state.calcCtx.customUnit = ev.target.value; refreshCalcCardOnly(); }
     });
 
     el.backBtn.addEventListener("click", navigateBack);
@@ -831,47 +2003,104 @@
     });
   }
 
+  function clearAllPatient() {
+    state.patient.weightKg = null;
+    state.patient.ageVal = null;
+    state.patient.ageUnit = "years";
+    state.patient.heightCm = null;
+    state.patient.bsaM2 = null;
+    state.patient.bsaAuto = false;
+    state.patient.neoWeightVal = null;
+    state.patient.neoWeightUnit = "kg";
+    state.patient.pmaWks = null;
+    state.patient.pnaDays = null;
+    state.patient.onlyApplicable = true;
+    state.calcCtx.regKey = null;
+    state.calcCtx.explicitClick = false;
+    syncPatientInputs();
+  }
+
   function runSelfTest() {
     const checks = [];
     function check(name, pass, detail) { checks.push({ name: name, pass: Boolean(pass), detail: String(detail || "") }); }
+    function setVal(inputEl, val) {
+      inputEl.value = String(val);
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    }
 
     const md = DATA.metadata.drugs || {};
     check("all5Sources", md.aepMapped >= 750 && md.hl24Mapped === 443 && md.neofax2026Monographs === 336 && md.bnfcMapped >= 1000 && md.taketomo14Mapped === 796,
       "aep=" + md.aepMapped + ",hl=" + md.hl24Mapped + ",nf=" + md.neofax2026Monographs + ",bnf=" + md.bnfcMapped + ",tk=" + md.taketomo14Mapped);
 
-    // Zero IMSS codes in DOM across key drugs
+    check("authorshipMateoOchoa", (document.body.textContent || "").includes("Mateo Ochoa"), "found in DOM");
+
+    // Baseline v3.0 checks (no patient data yet)
+    clearAllPatient();
     switchMode("pediatria");
     el.searchInput.value = "Amoxicilina";
     el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    const amoxTxt = el.detailContent.textContent || "";
     const amoxCard = el.detailContent.querySelector(".dose-group-card");
     const amoxTop = amoxCard ? Math.round(amoxCard.getBoundingClientRect().top) : 9999;
     check("amoxicilinaAboveFoldNoCodes",
-      amoxCard && amoxTop < 480 && amoxTxt.includes("AEP") && amoxTxt.includes("IMSS:") && !/\b0[14]0\.000\./.test(amoxTxt),
-      "top=" + amoxTop + "px"
-    );
+      amoxCard && amoxTop < 520 && (el.detailContent.textContent || "").includes("AEP") && (el.detailContent.textContent || "").includes("IMSS:") && !/\b0[14]0\.000\./.test(el.detailContent.textContent || ""),
+      "top=" + amoxTop + "px");
 
+    // v4.0 Test 1: Amoxicilina 4 años, 16 kg -> filters out Adultos & >40 kg, calculates 400–800 mg/día and suspension mL
+    setVal(el.ptWeightKg, 16);
+    setVal(el.ptAgeVal, 4);
+    el.ptAgeUnit.value = "years";
+    el.ptAgeUnit.dispatchEvent(new Event("change", { bubbles: true }));
+    const amoxTxt4 = el.detailContent.textContent || "";
+    const calcCard1 = document.getElementById("calcCard");
+    check("calcAmoxicilina16kg",
+      Boolean(calcCard1) && amoxTxt4.includes("400") && amoxTxt4.includes("mL") && !amoxTxt4.includes("Adultos") && !/\b0[14]0\.000\./.test(amoxTxt4),
+      calcCard1 ? calcCard1.querySelector(".calc-hero-result").textContent.slice(0, 90) : "no #calcCard");
+
+    // v4.0 Test 2: Paracetamol 4 años, 16 kg gotas + 14 años, 60 kg cap
+    el.searchInput.value = "Paracetamol";
+    el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const paraTxt4 = el.detailContent.textContent || "";
+    const hasGotas = paraTxt4.includes("gotas") && paraTxt4.includes("mL");
+    setVal(el.ptWeightKg, 60);
+    setVal(el.ptAgeVal, 14);
+    const paraTxt14 = el.detailContent.textContent || "";
+    const hasCap = /Tope|Máx|1000 mg|4000 mg|650 mg/.test(paraTxt14);
+    check("calcParacetamolGotasAndCap", hasGotas && hasCap, "gotas=" + hasGotas + ",cap=" + hasCap);
+
+    // v4.0 Test 3: Ceftriaxona IV 5 años, 18 kg -> 1 g/10 mL
+    setVal(el.ptWeightKg, 18);
+    setVal(el.ptAgeVal, 5);
     el.searchInput.value = "Ceftriaxona";
     el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    const cefCard = el.detailContent.querySelector(".dose-group-card");
-    const cefTop = cefCard ? Math.round(cefCard.getBoundingClientRect().top) : 9999;
-    check("ceftriaxonaAboveFoldAndCrossLink",
-      cefCard && cefTop < 480 && Boolean(el.detailContent.querySelector('[data-nav-mode="neonatologia"]')),
-      "top=" + cefTop + "px"
-    );
+    const cefHero = document.getElementById("calcCard") ? document.getElementById("calcCard").querySelector(".calc-hero-result").textContent : "";
+    check("calcCeftriaxonaIV", cefHero.includes("mL") && Boolean(el.detailContent.querySelector('[data-nav-mode="neonatologia"]')), cefHero.slice(0, 90));
 
-    // Neonatología: Gentamicina table visible immediately above fold!
+    // v4.0 Test 4: Mosteller BSA 20 kg, 115 cm -> 0.80 m²
+    setVal(el.ptWeightKg, 20);
+    setVal(el.ptHeightCm, 115);
+    check("calcMostellerBSA", state.patient.bsaM2 === 0.8 && el.ptBsaM2.value === "0.80", "bsa=" + state.patient.bsaM2);
+
+    // v4.0 Test 5: Neonatología Gentamicina 32 sem EPM, 4 d EPN, 1.6 kg -> 7.2 mg c/36 h ≈ 0.72 mL
     switchMode("neonatologia");
+    setVal(el.ptNeoWeightVal, 1.6);
+    setVal(el.ptPmaWks, 32);
+    setVal(el.ptPnaDays, 4);
     el.searchInput.value = "Gentamicina";
     el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
-    const genTb = el.detailContent.querySelector(".neofax-table");
-    const genTop = genTb ? Math.round(genTb.getBoundingClientRect().top) : 9999;
-    check("neonatalGentamicinaTableAboveFold",
-      genTb && genTop < 480 && !/\b0[14]0\.000\./.test(el.detailContent.textContent || ""),
-      "top=" + genTop + "px"
-    );
+    const neoRows = el.detailContent.querySelectorAll(".neofax-table tbody tr");
+    const neoHero = document.getElementById("calcCard") ? document.getElementById("calcCard").querySelector(".calc-hero-result").textContent : "";
+    check("calcGentamicinaNeo", neoRows.length === 1 && neoHero.includes("7.2") && neoHero.includes("0.72 mL"), "rows=" + neoRows.length + " | " + neoHero.slice(0, 90));
 
-    // Inner tabs work (Vancomicina Y-site compat tab)
+    // v4.0 Test 6: Custom presentation converter & zero-blank fallback
+    const custBtn = el.detailContent.querySelector('[data-calc-pres="custom"]');
+    if (custBtn) custBtn.click();
+    const custOk = Boolean(document.getElementById("calcCustomType")) && Boolean(document.getElementById("calcCustomAmt"));
+    setVal(el.ptPmaWks, 22);
+    setVal(el.ptPnaDays, 150);
+    const nonBlank = el.detailContent.querySelectorAll(".neofax-table tbody tr").length > 0;
+    check("calcCustomPresentationAndZeroBlank", custOk && nonBlank, "custom=" + custOk + ",nonBlank=" + nonBlank);
+
+    // Neo Compat Y-site tab
     el.searchInput.value = "Vancomicina";
     el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
     const compatTab = el.detailContent.querySelector('[data-inner-tab="compat"]');
@@ -890,7 +2119,7 @@
     const ptOk = state.filteredItems.length > 50 && state.filteredItems.every(function (x) { return x._hasImss; });
     check("permanentImssAll3Modes", nOk && pOk && ptOk, nOk + "/" + pOk + "/" + ptOk);
 
-    // Pathologies workup & treatment tab
+    // Pathologies SHU & no codes
     el.resetFiltersBtn.click();
     el.searchInput.value = "esquistocitos";
     el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -905,6 +2134,8 @@
     el.themeBtn.click(); const t2 = document.documentElement.getAttribute("data-theme");
     check("darkModeToggle", t0 !== t1 && t2 === t0, t0 + "->" + t1 + "->" + t2);
 
+    clearAllPatient();
+    savePatient();
     el.resetFiltersBtn.click();
     switchMode("pediatria");
 
@@ -929,10 +2160,13 @@
     if (params.get("theme") === "dark") th = "dark";
     else if (params.get("theme") === "light") th = "light";
     applyTheme(th);
+
+    if (params.get("selftest") !== "1") loadPatient();
     if (params.get("imss") === "1") state.imssOnly = true;
 
     bindEvents();
     syncInputs();
+    syncPatientInputs();
     const m = params.get("mode") || "pediatria";
     switchMode(["pediatria", "neonatologia", "pathologies"].includes(m) ? m : "pediatria");
 

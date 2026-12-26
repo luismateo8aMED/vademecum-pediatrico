@@ -916,16 +916,447 @@ html, body {
   font-weight: 700;
 }
 
+/* -------------------------------------------------------------------------
+   v4.0 Barra persistente de paciente + Calculadora interactiva de dosis
+   ------------------------------------------------------------------------- */
+.patient-bar {
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.patient-bar.is-neo {
+  background: var(--nf-bg);
+  border-bottom-color: var(--nf-border);
+}
+.patient-fields {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.pb-label {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--primary);
+}
+.pb-label.is-neo { color: var(--nf-accent); }
+
+.pb-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 2px 6px 2px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.pb-field:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+.patient-bar.is-neo .pb-field:focus-within {
+  border-color: var(--nf-accent);
+  box-shadow: 0 0 0 2px rgba(109, 40, 217, 0.16);
+}
+.pb-field input {
+  width: 52px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  outline: none;
+  padding: 2px 0;
+  text-align: right;
+  -moz-appearance: textfield;
+}
+.pb-field input::-webkit-outer-spin-button,
+.pb-field input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.pb-field select {
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 4px;
+  padding: 1px 3px;
+  cursor: pointer;
+  outline: none;
+}
+.pb-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.bsa-tag {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 800;
+  background: var(--aep-bg);
+  color: var(--aep-accent);
+  border: 1px solid var(--aep-border);
+  border-radius: 3px;
+  padding: 0 3px;
+  line-height: 1.2;
+}
+.pb-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pb-summary {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid var(--aep-border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.patient-bar.is-neo .pb-summary {
+  color: var(--nf-accent);
+  background: var(--bg-surface);
+  border-color: var(--nf-border);
+}
+.pb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.pb-check input { margin: 0; accent-color: var(--primary); }
+.patient-bar.is-neo .pb-check input { accent-color: var(--nf-accent); }
+.pb-clear {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pb-clear:hover { color: var(--danger-text); border-color: var(--danger-border); background: var(--danger-bg); }
+
+/* Banner de filtrado de aplicabilidad */
+.filter-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--aep-border);
+  background: var(--aep-bg);
+  color: var(--aep-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.filter-banner.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.filter-banner.is-neo {
+  border-color: var(--nf-border);
+  background: var(--nf-bg);
+  color: var(--nf-accent);
+}
+.filter-banner-btn {
+  border: 1px solid currentColor;
+  background: var(--bg-surface);
+  color: inherit;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Filas clicables + cálculo en línea */
+.dose-table tr.is-calc-row { cursor: pointer; transition: background 0.1s; }
+.dose-table tr.is-calc-row:hover { background: var(--primary-soft) !important; }
+.dose-table tr.is-calc-selected {
+  background: var(--primary-soft) !important;
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.neofax-table tbody tr.is-neo-calc-row { cursor: pointer; }
+.neofax-table tbody tr.is-neo-calc-row:hover { background: var(--nf-bg) !important; }
+.neofax-table tbody tr.neo-row-match {
+  background: var(--nf-bg) !important;
+  box-shadow: inset 3px 0 0 var(--nf-accent);
+}
+.neofax-table tbody tr.is-calc-selected {
+  background: var(--nf-bg) !important;
+  box-shadow: inset 4px 0 0 var(--nf-accent);
+  font-weight: 700;
+}
+.calc-inline {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.calc-dose-pill {
+  font-family: var(--font-mono);
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid var(--aep-border);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+.calc-dose-pill.is-neo {
+  color: var(--nf-accent);
+  background: var(--nf-bg);
+  border-color: var(--nf-border);
+}
+.calc-vol-pill {
+  font-family: var(--font-mono);
+  color: var(--imss-accent);
+  background: var(--imss-bg);
+  border: 1px solid var(--imss-border);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+.calc-cap-pill {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+/* Tarjeta interactiva ¿Cuánto administrar? (#calcCard) */
+.calc-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--primary);
+  border-top: 3px solid var(--primary);
+  border-radius: 10px;
+  padding: 11px 14px 10px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+.calc-card.is-neo {
+  border-color: var(--nf-border);
+  border-top-color: var(--nf-accent);
+}
+.calc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+  flex-wrap: wrap;
+}
+.calc-card-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--primary);
+}
+.calc-card.is-neo .calc-card-title { color: var(--nf-accent); }
+.calc-card-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.calc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr;
+  gap: 12px;
+}
+@media (max-width: 980px) {
+  .calc-grid { grid-template-columns: 1fr; }
+}
+.calc-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.calc-sec-lbl {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-soft);
+}
+.calc-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.calc-slider-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.calc-card.is-neo .calc-slider-row input[type="range"] { accent-color: var(--nf-accent); }
+.calc-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 2px 7px;
+}
+.calc-num-wrap input {
+  width: 58px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: right;
+  outline: none;
+}
+.calc-num-wrap span { font-size: 11px; color: var(--text-soft); font-weight: 700; }
+
+.calc-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.calc-pill-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-main);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  line-height: 1.25;
+}
+.calc-pill-btn:hover { background: var(--bg-hover); }
+.calc-pill-btn.is-active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.calc-pill-btn.is-imss.is-active {
+  background: var(--imss-bg);
+  border-color: var(--imss-accent);
+  color: var(--imss-accent);
+}
+.calc-pill-btn.is-neo.is-active {
+  background: var(--nf-bg);
+  border-color: var(--nf-accent);
+  color: var(--nf-accent);
+}
+.calc-pill-custom {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.calc-extra-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+}
+.calc-extra-row input, .calc-extra-row select {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.calc-extra-row select { max-width: 112px; }
+.calc-extra-row input[type="number"] { width: 58px; text-align: right; }
+
+.calc-hero-result {
+  background: var(--imss-bg);
+  border: 1px solid var(--imss-border);
+  border-left: 4px solid var(--imss-accent);
+  border-radius: 8px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.calc-hero-result.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  border-left-color: var(--warn-text);
+}
+.calc-hero-block { display: flex; flex-direction: column; gap: 1px; }
+.calc-hero-k { font-size: 10.5px; font-weight: 700; color: var(--text-soft); text-transform: uppercase; letter-spacing: 0.02em; }
+.calc-hero-v { font-family: var(--font-mono); font-size: 17px; font-weight: 800; color: var(--imss-accent); line-height: 1.2; }
+.calc-hero-v.is-dose { color: var(--primary); font-size: 15px; }
+.calc-card.is-neo .calc-hero-v.is-dose { color: var(--nf-accent); }
+.calc-hero-sub { font-size: 11px; color: var(--text-muted); font-weight: 600; }
+
+.calc-warn-line {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--warn-text);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.calc-disclaimer {
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: var(--text-soft);
+  text-align: right;
+}
+
 /* Print */
 @media print {
   @page { margin: 10mm; }
   html, body, .app-shell, .workspace, .detail-pane, .detail-content {
     height: auto !important; overflow: visible !important; background: #fff !important; color: #000 !important;
   }
-  .topbar, .sidebar, .detail-subbar, .inner-tabs, .cross-mode-btn, .blackbox-pill { display: none !important; }
+  .topbar, .sidebar, .detail-subbar, .patient-bar, .inner-tabs, .cross-mode-btn, .blackbox-pill, .calc-slider-row, .calc-pills, .calc-extra-row, .filter-banner-btn { display: none !important; }
   .workspace { display: block !important; }
   .detail-content { padding: 0 !important; }
-  .dose-group-card, .card, .imss-pres-pill { break-inside: avoid; box-shadow: none !important; background: #fff !important; color: #000 !important; border-color: #999 !important; }
+  .dose-group-card, .card, .imss-pres-pill, .calc-card { break-inside: avoid; box-shadow: none !important; background: #fff !important; color: #000 !important; border-color: #999 !important; }
   details.tier2-disclosure { display: block !important; }
   .detail-content::after {
     content: "Autoría: Mateo Ochoa · Documento clínico de referencia. Verificar peso, edad, función renal/hepática y presentación IMSS disponible.";

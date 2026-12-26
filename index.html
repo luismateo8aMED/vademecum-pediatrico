@@ -146,6 +146,68 @@
           </div>
         </div>
 
+        <!-- Barra persistente de paciente (v4.0 Calculadora y filtro automático) -->
+        <div id="patientBar" class="patient-bar" aria-label="Datos del paciente para cálculo y filtro de dosis">
+          <div id="patientPedFields" class="patient-fields">
+            <span class="pb-label">Paciente:</span>
+            <label class="pb-field">
+              <span>Peso</span>
+              <input id="ptWeightKg" type="number" min="0.3" max="180" step="0.1" placeholder="—" aria-label="Peso en kilogramos" />
+              <span class="pb-unit">kg</span>
+            </label>
+            <label class="pb-field">
+              <span>Edad</span>
+              <input id="ptAgeVal" type="number" min="0" max="100" step="1" placeholder="—" aria-label="Edad del paciente" />
+              <select id="ptAgeUnit" aria-label="Unidad de edad">
+                <option value="years">años</option>
+                <option value="months">meses</option>
+                <option value="days">días</option>
+              </select>
+            </label>
+            <label class="pb-field">
+              <span>Talla</span>
+              <input id="ptHeightCm" type="number" min="30" max="220" step="0.5" placeholder="—" aria-label="Talla en centímetros" />
+              <span class="pb-unit">cm</span>
+            </label>
+            <label class="pb-field pb-field-bsa" title="Superficie corporal (Mosteller automático si hay peso y talla)">
+              <span>SC</span>
+              <input id="ptBsaM2" type="number" min="0.1" max="3.0" step="0.01" placeholder="—" aria-label="Superficie corporal en metros cuadrados" />
+              <span class="pb-unit">m²<em id="ptBsaAutoTag" class="bsa-tag is-hidden">M</em></span>
+            </label>
+          </div>
+
+          <div id="patientNeoFields" class="patient-fields is-hidden">
+            <span class="pb-label is-neo">Neonato:</span>
+            <label class="pb-field">
+              <span>Peso</span>
+              <input id="ptNeoWeightVal" type="number" min="0.2" max="10000" step="any" placeholder="—" aria-label="Peso neonatal" />
+              <select id="ptNeoWeightUnit" aria-label="Unidad de peso neonatal">
+                <option value="kg">kg</option>
+                <option value="g">g</option>
+              </select>
+            </label>
+            <label class="pb-field" title="Edad gestacional o edad posmenstrual en semanas">
+              <span>EG/EPM</span>
+              <input id="ptPmaWks" type="number" min="20" max="50" step="0.5" placeholder="—" aria-label="Edad gestacional o posmenstrual en semanas" />
+              <span class="pb-unit">sem</span>
+            </label>
+            <label class="pb-field" title="Edad posnatal en días de vida">
+              <span>EPN</span>
+              <input id="ptPnaDays" type="number" min="0" max="180" step="1" placeholder="—" aria-label="Edad posnatal en días" />
+              <span class="pb-unit">días</span>
+            </label>
+          </div>
+
+          <div class="pb-right">
+            <span id="ptSummaryPill" class="pb-summary is-hidden"></span>
+            <label class="pb-check" title="Ocultar esquemas que no corresponden a la edad, peso o EPM/EPN del paciente">
+              <input id="ptOnlyApplicable" type="checkbox" checked />
+              <span>Solo aplicables</span>
+            </label>
+            <button id="ptClearBtn" class="pb-clear is-hidden" type="button" title="Limpiar datos del paciente">✕ Limpiar</button>
+          </div>
+        </div>
+
         <div id="detailContent" class="detail-content"></div>
       </section>
     </main>
