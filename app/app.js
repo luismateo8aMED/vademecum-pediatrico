@@ -571,9 +571,18 @@
   }
 
   function getCalculableSpecs(drug) {
-    return ((drug && drug.imssSpecs) || []).filter(function (sp) {
-      return sp && sp.calcType !== "other" && sp.amount > 0 && sp.unit;
+    const out = [];
+    ((drug && drug.imssSpecs) || []).forEach(function (sp) {
+      if (sp && sp.calcType !== "other" && sp.amount > 0 && sp.unit) {
+        out.push(Object.assign({ isImss: true }, sp));
+      }
     });
+    ((drug && drug.commercialSpecs) || []).forEach(function (sp) {
+      if (sp && sp.calcType !== "other" && sp.amount > 0 && sp.unit) {
+        out.push(Object.assign({ isImss: false }, sp));
+      }
+    });
+    return out;
   }
 
   function pickDefaultSpecIdx(drug, routeTags) {
@@ -591,7 +600,7 @@
         const sTags = sp.routeTags || [];
         const overlap = sTags.some(function (t) { return rt.has(t); });
         if (!overlap) return;
-        let sc = 10;
+        let sc = sp.isImss ? 20 : 10;
         if (preferLiquid && sp.calcType === "conc_ml") sc += 5;
         if (!preferLiquid && sp.calcType === "solid_unit") sc += 3;
         if (sp.calcType === "conc_ml") sc += 2;
@@ -830,14 +839,30 @@
   }
 
   function renderImssInlineBar(d) {
+    let html = "";
     if (!d.imssAvailable || !(d.imssPresentations || []).length) {
-      return '<div class="imss-pres-bar"><span class="imss-none-pill">No disponible en IMSS</span></div>';
+      html += '<div class="imss-pres-bar"><span class="imss-none-pill">No disponible en IMSS</span></div>';
+    } else {
+      html += '<div class="imss-pres-bar"><span class="imss-pres-label">IMSS:</span>';
+      d.imssPresentations.forEach(function (p) {
+        html += '<span class="imss-pres-pill">' + esc(p) + "</span>";
+      });
+      html += "</div>";
     }
-    let html = '<div class="imss-pres-bar"><span class="imss-pres-label">IMSS:</span>';
-    d.imssPresentations.forEach(function (p) {
-      html += '<span class="imss-pres-pill">' + esc(p) + "</span>";
-    });
-    html += "</div>";
+    const commList = d.commercialPresentations || [];
+    if (commList.length > 0) {
+      const expanded = state._expandedCommDrugId === d.id;
+      const shown = expanded ? commList : commList.slice(0, 4);
+      html += '<div class="comm-pres-bar"><span class="comm-pres-label">Comercial:</span>';
+      shown.forEach(function (p) {
+        html += '<span class="comm-pres-pill">' + esc(p) + "</span>";
+      });
+      if (commList.length > 4) {
+        const extra = commList.length - 4;
+        html += '<button class="comm-more-btn" data-toggle-comm="1" type="button">' + (expanded ? "Ver menos" : ("+" + extra + " más")) + "</button>";
+      }
+      html += "</div>";
+    }
     return html;
   }
 
@@ -1021,10 +1046,20 @@
     // Right column: Presentación y resultado
     h += '<div class="calc-col">';
     h += '<span class="calc-sec-lbl">2. Presentación</span><div class="calc-pills">';
+    let commShown = 0;
+    const activeIdx = ctx.presKey !== "custom" ? Number(ctx.presKey) : -1;
     specs.forEach(function (sp, idx) {
       const act = ctx.presKey === String(idx);
+      if (!sp.isImss) {
+        if (!act && commShown >= 6) return;
+        if (idx !== activeIdx || commShown < 6) commShown++;
+      }
       const shortLbl = sp.label.length > 52 ? sp.label.slice(0, 50) + "…" : sp.label;
-      h += '<button class="calc-pill-btn is-imss' + (act ? " is-active" : "") + '" data-calc-pres="' + idx + '" type="button" title="' + esc(sp.label) + '">' + esc(shortLbl) + "</button>";
+      if (sp.isImss) {
+        h += '<button class="calc-pill-btn is-imss' + (act ? " is-active" : "") + '" data-calc-pres="' + idx + '" type="button" title="' + esc(sp.label) + '">' + esc(shortLbl) + "</button>";
+      } else {
+        h += '<button class="calc-pill-btn is-comm' + (act ? " is-active" : "") + '" data-calc-pres="' + idx + '" type="button" title="' + esc(sp.label + (sp.origin ? " (" + sp.origin + ")" : " (Comercial)")) + '">' + esc(shortLbl) + ' <span class="calc-pill-tag">Com.</span></button>';
+      }
     });
     h += '<button class="calc-pill-btn calc-pill-custom' + (ctx.presKey === "custom" ? " is-active" : "") + '" data-calc-pres="custom" type="button">+ Otra presentación</button>';
     h += "</div>";
@@ -1919,6 +1954,14 @@
         return;
       }
 
+      const commToggleBtn = ev.target.closest("[data-toggle-comm]");
+      if (commToggleBtn) {
+        const curId = getSelectedId();
+        state._expandedCommDrugId = (state._expandedCommDrugId === curId) ? null : curId;
+        renderDetail(true);
+        return;
+      }
+
       const dpdBtn = ev.target.closest("[data-calc-dpd]");
       if (dpdBtn) {
         state.calcCtx.dpdOverride = Number(dpdBtn.dataset.calcDpd);
@@ -2127,6 +2170,48 @@
     const txTab = el.detailContent.querySelector('[data-inner-tab="treatment"]');
     if (txTab) txTab.click();
     check("pathologySHUAndNoCodes", shu && shu.id === "pat-sindrome-hemolitico-uremico" && !/\b0[14]0\.000\./.test(el.detailContent.textContent || ""), shu && shu.name);
+
+    // v5.0 Test 1: Recaptured AEP core antibiotics (Cefotaxima, Ceftazidima, Cefuroxima)
+    clearAllPatient();
+    switchMode("pediatria");
+    const aepCheckResults = [];
+    ["Cefotaxima", "Ceftazidima", "Cefuroxima"].forEach(function (nm) {
+      el.searchInput.value = nm;
+      el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      const txt = el.detailContent.textContent || "";
+      aepCheckResults.push(nm + "=" + (txt.includes("AEP") && /\b\d+(?:[.,]\d+)?\s*mg\/kg\b/i.test(txt)));
+    });
+    check("recapturedAepCoreAntibiotics",
+      aepCheckResults.every(function (x) { return x.endsWith("=true"); }),
+      aepCheckResults.join(", "));
+
+    // v5.0 Test 2: Recaptured HL 24 Vancomicina & Azitromicina
+    el.searchInput.value = "Vancomicina";
+    el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const vancTxt = el.detailContent.textContent || "";
+    const vancOk = vancTxt.includes("HL 24") && (vancTxt.includes("15 mg/kg") || vancTxt.includes("20 mg/kg"));
+    el.searchInput.value = "Azitromicina";
+    el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const azTxt = (el.detailContent.textContent || "").toLowerCase();
+    const azOk = azTxt.includes("hl 24") && (azTxt.includes("pertussis") || azTxt.includes("tos ferina")) && (azTxt.includes("fibrosis") || azTxt.includes("cf")) && (azTxt.includes("nac") || azTxt.includes("neumon"));
+    check("recapturedHl24VancomicinaAzitromicina", vancOk && azOk, "vanc=" + vancOk + ",az=" + azOk);
+
+    // v5.0 Test 3: Commercial presentations (Paracetamol 160 mg/5 mL & Aciclovir 200 mg/5 mL auto calc)
+    el.searchInput.value = "Paracetamol";
+    el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const paraCommTxt = el.detailContent.textContent || "";
+    const paraCommOk = paraCommTxt.includes("IMSS:") && paraCommTxt.includes("Comercial:") && paraCommTxt.includes("160 mg/5 mL");
+    setVal(el.ptWeightKg, 20);
+    setVal(el.ptAgeVal, 6);
+    el.ptAgeUnit.value = "years";
+    el.ptAgeUnit.dispatchEvent(new Event("change", { bubbles: true }));
+    el.searchInput.value = "Aciclovir";
+    el.searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    const acicCard = document.getElementById("calcCard");
+    const acicHero = acicCard ? acicCard.querySelector(".calc-hero-result").textContent : "";
+    const acicCommPill = acicCard ? acicCard.querySelector(".calc-pill-btn.is-comm") : null;
+    const acicOk = Boolean(acicCommPill) && acicHero.includes("mL") && !document.getElementById("calcCustomAmt");
+    check("commercialPresentationsAndCalc", paraCommOk && acicOk, "para=" + paraCommOk + ",acic=" + acicOk + " | " + acicHero.slice(0, 60));
 
     // Dark mode
     const t0 = document.documentElement.getAttribute("data-theme");
